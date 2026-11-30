@@ -19,6 +19,35 @@ import { ClassEvent } from "../../../lib/types/models";
 import { Search } from "lucide-react";
 import { formatDate, formatTime } from "../../../lib/utils/formatters";
 
+const attendanceLabel = (classEvent: ClassEvent) => {
+  if (classEvent.students.length === 0) return "Unmarked";
+
+  const labels = {
+    PRESENT: "Present",
+    LATE: "Late",
+    ABSENT: "Absent",
+    ABSENT_BILLABLE: "Absent Billable",
+    EXCUSED: "Cancel",
+    UNMARKED: "Unmarked",
+  } as const;
+  const counts = classEvent.students.reduce<Record<string, number>>(
+    (result, student) => {
+      result[student.attendanceStatus] =
+        (result[student.attendanceStatus] || 0) + 1;
+      return result;
+    },
+    {},
+  );
+
+  return Object.entries(counts)
+    .map(([status, count]) =>
+      classEvent.students.length === 1
+        ? labels[status as keyof typeof labels]
+        : `${labels[status as keyof typeof labels]} ${count}`,
+    )
+    .join(" · ");
+};
+
 export default function ClassesPage() {
   const [classes, setClasses] = useState<ClassEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<ClassEvent | null>(null);
@@ -335,13 +364,7 @@ export default function ClassesPage() {
                       }
                       size="sm"
                     >
-                      {cls.attendanceStatusSummary === "ALL_PRESENT"
-                        ? "Marked · Present"
-                        : cls.attendanceStatusSummary === "ALL_ABSENT"
-                          ? "Marked · Absent"
-                          : cls.attendanceStatusSummary === "PARTIAL"
-                            ? "Marked · Partial"
-                            : "Unmarked"}
+                      {attendanceLabel(cls)}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">

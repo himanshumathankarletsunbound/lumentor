@@ -2102,7 +2102,13 @@ export async function recordNormalizedAttendance(
   return result;
 }
 
-/** Imports Classcard attendance unless an administrator or mentor has manually overridden it. */
+/**
+ * Imports the latest Classcard attendance.
+ *
+ * A local attendance edit is authoritative until the next explicit Classcard
+ * fetch. Importing Classcard data deliberately clears that temporary override
+ * so every part of the platform returns to the latest source value.
+ */
 export async function upsertClasscardAttendanceRecord(input: {
   classEventId: string;
   studentId: string;
@@ -2110,17 +2116,6 @@ export async function upsertClasscardAttendanceRecord(input: {
   markedAt: Date | null;
   externalId: string;
 }): Promise<boolean> {
-  const existing = await prisma.classAttendance.findUnique({
-    where: {
-      classEventId_studentId: {
-        classEventId: input.classEventId,
-        studentId: input.studentId,
-      },
-    },
-    select: { id: true, isManualOverride: true },
-  });
-  if (existing?.isManualOverride) return false;
-
   await prisma.classAttendance.upsert({
     where: {
       classEventId_studentId: {
@@ -2143,6 +2138,10 @@ export async function upsertClasscardAttendanceRecord(input: {
       markedAt: input.markedAt,
       provenance: "CLASSCARD_SOURCED",
       externalId: input.externalId,
+      markedBy: null,
+      isManualOverride: false,
+      manualOverrideAt: null,
+      manualOverrideBy: null,
     },
   });
   return true;

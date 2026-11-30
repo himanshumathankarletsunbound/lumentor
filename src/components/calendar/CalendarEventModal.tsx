@@ -432,7 +432,7 @@ export function CalendarEventModal({
                   )}
                   {student.isManualOverride && (
                     <p className="text-[11px] font-medium text-indigo-600">
-                      Manual attendance override{student.manualOverrideBy ? ` by ${student.manualOverrideBy}` : ''}
+                      Manual attendance change{student.manualOverrideBy ? ` by ${student.manualOverrideBy}` : ''}. The next Classcard fetch will replace it.
                     </p>
                   )}
                 </div>

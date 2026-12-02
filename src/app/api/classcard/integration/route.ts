@@ -83,8 +83,18 @@ async function classcardFetch(
         "Classcard rejected the API key (401 Unauthorized). Re-enter the complete current API key in Settings; do not paste the masked value shown on screen.",
       );
     }
+    const errorPayload = objectValue(data);
+    const responseDetail =
+      typeof data === "string"
+        ? data
+        : firstValue(errorPayload, [
+            "message",
+            "error",
+            "detail",
+            "error_description",
+          ]);
     throw new Error(
-      `Classcard API returned ${response.status}: ${typeof data === "string" ? data : response.statusText}`,
+      `Classcard API returned ${response.status}: ${String(responseDetail || response.statusText || "Request failed.")}`,
     );
   }
   return data;
@@ -465,29 +475,95 @@ export async function GET(req: NextRequest) {
     });
   }
   if (mode === "fetch-history") {
-    const rows = await prisma.auditEvent.findMany({
-      where: {
-        action: {
-          in: ["CLASSCARD_EVENTS_FETCHED", "CLASSCARD_ATTENDANCE_FETCHED"],
-        },
-      },
-      orderBy: { timestamp: "desc" },
-      take: 50,
+    const searchParams = new URL(req.url).searchParams;
+    const historyId = searchParams.get("historyId")?.trim();
+    const fetchActions = [
+      "CLASSCARD_EVENTS_FETCHED",
+      "CLASSCARD_ATTENDANCE_FETCHED",
+    ];
+    const serialize = (row: {
+      id: string;
+      action: string;
+      timestamp: Date;
+      details: string;
+    }) => ({
+      id: row.id,
+      action: row.action,
+      createdAt: row.timestamp,
+      details: (() => {
+        try {
+          return JSON.parse(row.details);
+        } catch {
+          return { message: row.details };
+        }
+      })(),
     });
+
+    if (historyId) {
+      const row = await prisma.auditEvent.findFirst({
+        where: { id: historyId, action: { in: fetchActions } },
+      });
+      if (!row) {
+        return NextResponse.json(
+          { success: false, error: "Fetch history record not found." },
+          { status: 404 },
+        );
+      }
+      const history = serialize(row);
+      if (searchParams.get("download") === "1") {
+        return new NextResponse(
+          JSON.stringify(
+            {
+              logFormat: "LUmentor Classcard fetch log",
+              logVersion: 2,
+              exportedAt: new Date().toISOString(),
+              fetchRun: history,
+            },
+            null,
+            2,
+          ),
+          {
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Disposition": `attachment; filename="classcard-fetch-${history.id}.json"`,
+              "Cache-Control": "no-store",
+            },
+          },
+        );
+      }
+      return NextResponse.json({ success: true, history });
+    }
+
+    const kind = searchParams.get("kind");
+    const actions = kind === "events"
+      ? ["CLASSCARD_EVENTS_FETCHED"]
+      : kind === "attendance"
+        ? ["CLASSCARD_ATTENDANCE_FETCHED"]
+        : fetchActions;
+    const page = Math.max(1, Number(searchParams.get("page") || 1) || 1);
+    const pageSize = Math.min(
+      100,
+      Math.max(1, Number(searchParams.get("pageSize") || 20) || 20),
+    );
+    const where = { action: { in: actions } };
+    const [rows, total] = await Promise.all([
+      prisma.auditEvent.findMany({
+        where,
+        orderBy: { timestamp: "desc" },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      prisma.auditEvent.count({ where }),
+    ]);
     return NextResponse.json({
       success: true,
-      history: rows.map((row) => ({
-        id: row.id,
-        action: row.action,
-        createdAt: row.timestamp,
-        details: (() => {
-          try {
-            return JSON.parse(row.details);
-          } catch {
-            return { message: row.details };
-          }
-        })(),
-      })),
+      history: rows.map(serialize),
+      pagination: {
+        page,
+        pageSize,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      },
     });
   }
   const settings = await config();

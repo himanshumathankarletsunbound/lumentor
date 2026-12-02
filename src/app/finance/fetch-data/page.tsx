@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "../../../components/layout/AppShell";
 import { Alert } from "../../../components/ui/Alert";
@@ -16,6 +17,11 @@ import {
 } from "../../../components/ui/Table";
 import { Tabs } from "../../../components/ui/Tabs";
 import { CalendarClock, RefreshCw, Search, Users } from "lucide-react";
+import { FetchHistoryTable } from "../../../components/classcard/FetchHistoryTable";
+import {
+  FetchHistoryRecord,
+  MentorFetchOutcome,
+} from "../../../lib/classcard/fetch-history";
 
 type Mentor = {
   id: string;
@@ -64,14 +70,7 @@ export default function FetchDataPage() {
   const [events, setEvents] = useState<EventRow[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
   const [summary, setSummary] = useState<Record<string, unknown> | null>(null);
-  const [history, setHistory] = useState<
-    Array<{
-      id: string;
-      action: string;
-      createdAt: string;
-      details: Record<string, unknown>;
-    }>
-  >([]);
+  const [history, setHistory] = useState<FetchHistoryRecord[]>([]);
 
   const eligible = useMemo(
     () => mentors.filter((mentor) => Boolean(mentor.externalId?.trim())),
@@ -97,7 +96,7 @@ export default function FetchDataPage() {
   };
   const loadHistory = async () => {
     const response = await fetch(
-      "/api/classcard/integration?mode=fetch-history",
+      "/api/classcard/integration?mode=fetch-history&page=1&pageSize=5",
     );
     const payload = await response.json();
     if (response.ok && payload.success) setHistory(payload.history || []);
@@ -166,14 +165,7 @@ export default function FetchDataPage() {
           mentorName: string;
           error: string;
         }> = [];
-        const mentorOutcomes: Array<{
-          mentorId: string;
-          mentorName: string;
-          classcardId: string;
-          status: "SUCCESS" | "FAILED";
-          events?: number;
-          error?: string;
-        }> = [];
+        const mentorOutcomes: MentorFetchOutcome[] = [];
         let fetchedEvents = 0;
         let saved = 0;
         let materialized = 0;
@@ -185,6 +177,8 @@ export default function FetchDataPage() {
           setProgressCurrentMentor(mentorName);
           setProgressLabel(`Fetching events for ${mentorName}…`);
           setProgress(Math.round((index / mentorsToFetch.length) * 100));
+          const requestStartedAt = new Date().toISOString();
+          const requestStarted = performance.now();
           try {
             const response = await fetch("/api/classcard/integration", {
               method: "POST",
@@ -199,6 +193,18 @@ export default function FetchDataPage() {
             const payload = await response.json();
             if (!response.ok || !payload.success)
               throw new Error(payload.error || "Classcard fetch failed.");
+            const requestFailures = Array.isArray(payload.summary?.failures)
+              ? payload.summary.failures
+              : [];
+            if (requestFailures.length) {
+              throw new Error(
+                requestFailures
+                  .map((failure: { error?: unknown }) =>
+                    String(failure?.error || "Classcard request failed."),
+                  )
+                  .join("; "),
+              );
+            }
             for (const event of payload.events || [])
               if (event.externalId && !eventById.has(event.externalId))
                 eventById.set(event.externalId, event);
@@ -212,7 +218,17 @@ export default function FetchDataPage() {
               mentorName,
               classcardId: mentor.externalId || "",
               status: "SUCCESS",
+              startedAt: requestStartedAt,
+              completedAt: new Date().toISOString(),
+              durationMs: Math.round(performance.now() - requestStarted),
+              fetched: Number(payload.summary?.fetchedEvents || 0),
               events: Number(payload.summary?.fetchedEvents || 0),
+              uniqueEvents: Number(payload.summary?.uniqueEvents || 0),
+              duplicatesIgnored: Number(payload.summary?.duplicatesIgnored || 0),
+              saved: Number(payload.summary?.saved || 0),
+              materialized: Number(payload.summary?.materialized || 0),
+              missingSubject: Number(payload.summary?.missingSubject || 0),
+              unmappedMentor: Number(payload.summary?.unmappedMentor || 0),
             });
           } catch (error) {
             failures.push({
@@ -228,6 +244,9 @@ export default function FetchDataPage() {
               mentorName,
               classcardId: mentor.externalId || "",
               status: "FAILED",
+              startedAt: requestStartedAt,
+              completedAt: new Date().toISOString(),
+              durationMs: Math.round(performance.now() - requestStarted),
               error:
                 error instanceof Error
                   ? error.message
@@ -261,6 +280,7 @@ export default function FetchDataPage() {
             action: "record-fetch-history",
             kind: "events",
             details: {
+              logVersion: 2,
               start,
               end,
               mode,
@@ -319,14 +339,7 @@ export default function FetchDataPage() {
           mentorName: string;
           error: string;
         }> = [];
-        const mentorOutcomes: Array<{
-          mentorId: string;
-          mentorName: string;
-          classcardId: string;
-          status: "SUCCESS" | "FAILED";
-          mapped?: number;
-          error?: string;
-        }> = [];
+        const mentorOutcomes: MentorFetchOutcome[] = [];
         let mapped = 0;
         let unmatchedEvents = 0;
         let unmatchedStudents = 0;
@@ -336,6 +349,8 @@ export default function FetchDataPage() {
           setProgressCurrentMentor(mentorName);
           setProgressLabel(`Matching attendance for ${mentorName}…`);
           setProgress(5 + Math.round((index / mentorsToProcess.length) * 95));
+          const requestStartedAt = new Date().toISOString();
+          const requestStarted = performance.now();
           try {
             const response = await fetch("/api/classcard/integration", {
               method: "POST",
@@ -363,7 +378,13 @@ export default function FetchDataPage() {
               mentorName,
               classcardId: mentor.externalId || "",
               status: "SUCCESS",
+              startedAt: requestStartedAt,
+              completedAt: new Date().toISOString(),
+              durationMs: Math.round(performance.now() - requestStarted),
+              fetched: Array.isArray(payload.attendance) ? payload.attendance.length : 0,
               mapped: Number(payload.summary?.mapped || 0),
+              unmatchedEvents: Number(payload.summary?.events || 0),
+              unmatchedStudents: Number(payload.summary?.students || 0),
             });
           } catch (error) {
             failures.push({
@@ -379,6 +400,9 @@ export default function FetchDataPage() {
               mentorName,
               classcardId: mentor.externalId || "",
               status: "FAILED",
+              startedAt: requestStartedAt,
+              completedAt: new Date().toISOString(),
+              durationMs: Math.round(performance.now() - requestStarted),
               error:
                 error instanceof Error
                   ? error.message
@@ -410,6 +434,7 @@ export default function FetchDataPage() {
             action: "record-fetch-history",
             kind: "attendance",
             details: {
+              logVersion: 2,
               start,
               end,
               mode,
@@ -711,84 +736,19 @@ export default function FetchDataPage() {
         )}
         <Card>
           <CardHeader
-            title="Fetch history"
-            subtitle="Completed fetches are retained with the selected date range, mentor outcomes, and mapping results."
+            title="Recent fetch history"
+            subtitle="The five latest fetches. Open a run to review every mentor outcome and its complete error log."
+            action={
+              <Link
+                href="/finance/fetch-data/history"
+                className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                View all history
+              </Link>
+            }
           />
-          <CardContent>
-            {history.length ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Date range</TableHead>
-                    <TableHead>Mentors</TableHead>
-                    <TableHead>Results</TableHead>
-                    <TableHead>Mentor outcomes</TableHead>
-                    <TableHead>Completed</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {history.map((item) => {
-                    const detail = item.details || {};
-                    const outcomes = Array.isArray(detail.mentorOutcomes)
-                      ? (detail.mentorOutcomes as Array<{
-                          mentorId?: string;
-                          mentorName?: string;
-                          status?: string;
-                        }>)
-                      : [];
-                    return (
-                      <TableRow key={item.id}>
-                        <TableCell>
-                          <Badge
-                            size="sm"
-                            variant={
-                              item.action.includes("ATTENDANCE")
-                                ? "info"
-                                : "success"
-                            }
-                          >
-                            {item.action.includes("ATTENDANCE")
-                              ? "Attendance"
-                              : "Events"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          {String(detail.start || "—")} to{" "}
-                          {String(detail.end || "—")}
-                        </TableCell>
-                        <TableCell>
-                          {String(detail.mentorsSucceeded || 0)} successful ·{" "}
-                          {String(detail.mentorsFailed || 0)} failed
-                        </TableCell>
-                        <TableCell>
-                          {item.action.includes("ATTENDANCE")
-                            ? `${String(detail.mapped || 0)} mapped · ${String(detail.unmatchedEvents || 0)} events and ${String(detail.unmatchedStudents || 0)} students unmatched`
-                            : `${String(detail.uniqueEvents || 0)} unique events · ${String(detail.duplicateEventsIgnored || 0)} duplicates ignored`}
-                        </TableCell>
-                        <TableCell className="max-w-xs text-xs">
-                          {outcomes.length
-                            ? outcomes
-                                .map(
-                                  (outcome) =>
-                                    `${outcome.mentorName || outcome.mentorId || "Mentor"} (${outcome.mentorId || "—"}): ${outcome.status === "SUCCESS" ? "successful" : "failed"}`,
-                                )
-                                .join("; ")
-                            : "No mentor details recorded."}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {new Date(item.createdAt).toLocaleString()}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            ) : (
-              <p className="py-5 text-center text-sm text-slate-500">
-                No completed event or attendance fetches yet.
-              </p>
-            )}
+          <CardContent className="p-0">
+            <FetchHistoryTable history={history.slice(0, 5)} />
           </CardContent>
         </Card>
         {failures.length > 0 && (

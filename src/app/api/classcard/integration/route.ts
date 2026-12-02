@@ -16,7 +16,10 @@ import {
 } from "../../../../lib/db/state-repository";
 import { prisma } from "../../../../lib/db/prisma";
 import { isClasscardDateInRange } from "../../../../lib/classcard/date-range";
+import { isUsableClasscardStaffId } from "../../../../lib/classcard/staff-id";
 import type { Prisma } from "@prisma/client";
+
+export const maxDuration = 300;
 
 const defaultBaseUrl = "https://api.classcardapp.com/api/v2/public";
 
@@ -344,6 +347,16 @@ function idCandidates(value: string): string[] {
     : normalized
       ? [normalized]
       : [];
+}
+
+async function processInBatches<T>(
+  values: T[],
+  batchSize: number,
+  process: (value: T) => Promise<void>,
+) {
+  for (let index = 0; index < values.length; index += batchSize) {
+    await Promise.all(values.slice(index, index + batchSize).map(process));
+  }
 }
 
 function classcardStudentRows(
@@ -1000,7 +1013,7 @@ export async function POST(req: NextRequest) {
         },
       });
       const eligible = mentors.filter((mentor) =>
-        Boolean(classcardId(mentor.externalId)),
+        isUsableClasscardStaffId(mentor.externalId),
       );
       if (!eligible.length)
         throw new Error("No selected mentors have a valid Classcard ID.");
@@ -1061,10 +1074,47 @@ export async function POST(req: NextRequest) {
         )
           unique.set(id, event);
       }
+      const uniqueEvents = [...unique.values()];
+      const staffCandidates = [
+        ...new Set(
+          uniqueEvents.flatMap((event) =>
+            idCandidates(eventStaffIds(event)[0] || ""),
+          ),
+        ),
+      ];
+      const subjectCandidates = [
+        ...new Set(
+          uniqueEvents.flatMap((event) => idCandidates(subjectId(event))),
+        ),
+      ];
+      const [mappedMentors, mappedSubjects] = await Promise.all([
+        staffCandidates.length
+          ? prisma.mentor.findMany({
+              where: { externalId: { in: staffCandidates } },
+            })
+          : [],
+        subjectCandidates.length
+          ? prisma.subject.findMany({
+              where: { externalId: { in: subjectCandidates } },
+            })
+          : [],
+      ]);
+      const mentorsByClasscardId = new Map(
+        mappedMentors.flatMap((mentor) =>
+          idCandidates(mentor.externalId).map((id) => [id, mentor] as const),
+        ),
+      );
+      const subjectsByClasscardId = new Map(
+        mappedSubjects.flatMap((subject) =>
+          idCandidates(subject.externalId || "").map(
+            (id) => [id, subject] as const,
+          ),
+        ),
+      );
       let staged = 0;
       let materialized = 0;
       const unresolved = { mentors: 0, subjects: 0 };
-      for (const event of unique.values()) {
+      await processInBatches(uniqueEvents, 8, async (event) => {
         const externalId = eventId(event);
         const startTime = new Date(String(eventStart(event) || ""));
         const endTime = new Date(String(eventEnd(event) || ""));
@@ -1073,44 +1123,20 @@ export async function POST(req: NextRequest) {
           Number.isNaN(startTime.getTime()) ||
           Number.isNaN(endTime.getTime())
         )
-          continue;
+          return;
         const staffIds = eventStaffIds(event);
         const primaryStaffId = staffIds[0] || "";
-        const mentor = primaryStaffId
-          ? await prisma.mentor.findFirst({
-              where: { externalId: { in: idCandidates(primaryStaffId) } },
-            })
-          : null;
+        const mentor = idCandidates(primaryStaffId)
+          .map((id) => mentorsByClasscardId.get(id))
+          .find(Boolean);
         const subjectExternalId = subjectId(event);
-        const subject = subjectExternalId
-          ? await prisma.subject.findFirst({
-              where: { externalId: { in: idCandidates(subjectExternalId) } },
-            })
-          : null;
+        const subject = idCandidates(subjectExternalId)
+          .map((id) => subjectsByClasscardId.get(id))
+          .find(Boolean);
         if (!mentor) unresolved.mentors++;
         if (!subjectExternalId || !subject) unresolved.subjects++;
         const subjectData = objectValue(event.subject);
-        await upsertClasscardEventRecord({
-          externalId,
-          mentorId: mentor?.id,
-          classcardStaffId: primaryStaffId,
-          subjectName: String(
-            firstValue(event, ["subjectName"]) || subjectData.name || "",
-          ),
-          subjectExternalId,
-          gibbonCourseClassId: gibbonCourseClassId(event),
-          locationName: String(
-            firstValue(event, ["locationName", "location"]) || "",
-          ),
-          startTime,
-          endTime,
-          attendanceStatus: String(
-            firstValue(event, ["attendance_status", "status"]) || "",
-          ),
-          rawPayload: JSON.parse(
-            JSON.stringify(event),
-          ) as Prisma.InputJsonValue,
-        });
+        let classEventId: string | undefined;
         // ClassEvent has a required local subject. Keep subject-less events staged in
         // ClasscardEvent until Operations maps the subject rather than inventing one.
         if (mentor && subject) {
@@ -1152,14 +1178,33 @@ export async function POST(req: NextRequest) {
               provenance: "CLASSCARD_SOURCED",
             },
           });
-          await prisma.classcardEvent.update({
-            where: { externalId },
-            data: { classEventId: classEvent.id },
-          });
+          classEventId = classEvent.id;
           materialized++;
         }
+        await upsertClasscardEventRecord({
+          externalId,
+          mentorId: mentor?.id,
+          classEventId,
+          classcardStaffId: primaryStaffId,
+          subjectName: String(
+            firstValue(event, ["subjectName"]) || subjectData.name || "",
+          ),
+          subjectExternalId,
+          gibbonCourseClassId: gibbonCourseClassId(event),
+          locationName: String(
+            firstValue(event, ["locationName", "location"]) || "",
+          ),
+          startTime,
+          endTime,
+          attendanceStatus: String(
+            firstValue(event, ["attendance_status", "status"]) || "",
+          ),
+          rawPayload: JSON.parse(
+            JSON.stringify(event),
+          ) as Prisma.InputJsonValue,
+        });
         staged++;
-      }
+      });
       await prisma.syncJob.create({
         data: {
           id: crypto.randomUUID(),
@@ -1176,23 +1221,30 @@ export async function POST(req: NextRequest) {
           ],
         },
       });
-      return NextResponse.json({
-        success: true,
-        summary: {
-          mentorsProcessed: uniqueByStaff.size,
-          fetchedEvents: fetched.length,
-          uniqueEvents: unique.size,
-          duplicatesIgnored: Math.max(0, fetched.length - unique.size),
-          saved: staged,
-          materialized,
-          missingSubject: unresolved.subjects,
-          unmappedMentor: unresolved.mentors,
-          failures,
+      return NextResponse.json(
+        {
+          success: failures.length < uniqueByStaff.size,
+          error:
+            failures.length === uniqueByStaff.size
+              ? failures.map((failure) => failure.error).join("; ")
+              : undefined,
+          summary: {
+            mentorsProcessed: uniqueByStaff.size,
+            fetchedEvents: fetched.length,
+            uniqueEvents: unique.size,
+            duplicatesIgnored: Math.max(0, fetched.length - unique.size),
+            saved: staged,
+            materialized,
+            missingSubject: unresolved.subjects,
+            unmappedMentor: unresolved.mentors,
+            failures,
+          },
+          events: [...unique.values()].map((event) =>
+            eventResult(event, mentorNames),
+          ),
         },
-        events: [...unique.values()].map((event) =>
-          eventResult(event, mentorNames),
-        ),
-      });
+        { status: failures.length === uniqueByStaff.size ? 502 : 200 },
+      );
     }
     if (body.action === "fetch-attendance") {
       const start = String(body.start || "").trim();

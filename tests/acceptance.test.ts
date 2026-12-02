@@ -12,6 +12,7 @@ import { formatCurrency, roundToTwoDecimals } from '../src/lib/utils/formatters'
 import { hashPassword, verifyPassword, generateResetToken } from '../src/lib/auth/crypto';
 import { CurrentUser } from '../src/lib/types/auth';
 import { normalizePenaltyCategory } from '../src/lib/payroll/penalty-category';
+import { isUsableClasscardStaffId } from '../src/lib/classcard/staff-id';
 
 async function runAcceptanceTests() {
   // Ensure test starts with clean seed data
@@ -1088,6 +1089,14 @@ async function runAcceptanceTests() {
     const audit = auditDataQuality(rows);
     assert(audit.totalRows === 14, 'Must count 14 total rows');
     assert(audit.cellCompletenessPct === 100, 'All cells present in this set');
+  });
+
+  // --- 32. CLASSCARD STAFF ID VALIDATION ---
+  test('Scenario 32: Placeholder Classcard staff IDs are excluded from fetch operations', () => {
+    assert(isUsableClasscardStaffId('1254683'), 'A real Classcard staff ID must remain eligible');
+    assert(!isUsableClasscardStaffId('LEGACY-LU-MEM-2026-55'), 'Legacy placeholder IDs must be rejected');
+    assert(!isUsableClasscardStaffId(' legacy-test '), 'Placeholder matching must ignore case and whitespace');
+    assert(!isUsableClasscardStaffId(''), 'Empty staff IDs must be rejected');
   });
 
   // Post-test cleanup: ensure consistent baseline data in store

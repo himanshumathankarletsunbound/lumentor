@@ -1650,6 +1650,7 @@ export async function listClasscardEventRecords(mentorId?: string) {
 export async function upsertClasscardEventRecord(input: {
   externalId: string;
   mentorId?: string;
+  classEventId?: string;
   classcardStaffId: string;
   subjectName?: string;
   subjectExternalId?: string;

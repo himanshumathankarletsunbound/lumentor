@@ -22,6 +22,7 @@ import {
   FetchHistoryRecord,
   MentorFetchOutcome,
 } from "../../../lib/classcard/fetch-history";
+import { isUsableClasscardStaffId } from "../../../lib/classcard/staff-id";
 
 type Mentor = {
   id: string;
@@ -50,6 +51,88 @@ type AttendanceRow = {
   reason?: string;
 };
 type Notice = { type: "success" | "error"; message: string };
+type FetchAction = "fetch-events" | "fetch-attendance";
+type ClasscardPayload = {
+  success?: boolean;
+  error?: string;
+  importId?: string;
+  fetchedRows?: number;
+  events?: EventRow[];
+  attendance?: AttendanceRow[];
+  summary?: {
+    failures?: Array<{ error?: unknown }>;
+    fetchedEvents?: number;
+    uniqueEvents?: number;
+    duplicatesIgnored?: number;
+    saved?: number;
+    materialized?: number;
+    missingSubject?: number;
+    unmappedMentor?: number;
+    mapped?: number;
+    events?: number;
+    students?: number;
+  };
+};
+
+const retryDelay = (attempt: number) =>
+  new Promise((resolve) => window.setTimeout(resolve, 750 * 2 ** attempt));
+
+async function postClasscardWithRetry(
+  body: Record<string, unknown>,
+  onRetry: (nextAttempt: number, reason: string) => void,
+): Promise<{ ok: boolean; payload: ClasscardPayload }> {
+  const maximumAttempts = 3;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
+    try {
+      const response = await fetch("/api/classcard/integration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const responseText = await response.text();
+      let payload: ClasscardPayload;
+      try {
+        const parsed = responseText ? JSON.parse(responseText) : null;
+        payload =
+          parsed && typeof parsed === "object"
+            ? (parsed as ClasscardPayload)
+            : {
+                success: false,
+                error: `The server returned an empty response (HTTP ${response.status}).`,
+              };
+      } catch {
+        payload = {
+          success: false,
+          error:
+            responseText.trim() ||
+            `The server returned an invalid response (HTTP ${response.status}).`,
+        };
+      }
+      const retryableStatus = response.status === 429 || response.status >= 500;
+      if (retryableStatus && attempt < maximumAttempts) {
+        onRetry(
+          attempt + 1,
+          payload.error || `HTTP ${response.status}`,
+        );
+        await retryDelay(attempt - 1);
+        continue;
+      }
+      return { ok: response.ok, payload };
+    } catch (error) {
+      lastError = error;
+      if (attempt >= maximumAttempts) throw error;
+      onRetry(
+        attempt + 1,
+        error instanceof Error ? error.message : "Network request failed",
+      );
+      await retryDelay(attempt - 1);
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Classcard request failed after three attempts.");
+}
 
 export default function FetchDataPage() {
   const [tab, setTab] = useState<"events" | "attendance">("events");
@@ -71,9 +154,15 @@ export default function FetchDataPage() {
   const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
   const [summary, setSummary] = useState<Record<string, unknown> | null>(null);
   const [history, setHistory] = useState<FetchHistoryRecord[]>([]);
+  const [failedMentorsByTab, setFailedMentorsByTab] = useState<
+    Record<"events" | "attendance", string[]>
+  >({ events: [], attendance: [] });
 
   const eligible = useMemo(
-    () => mentors.filter((mentor) => Boolean(mentor.externalId?.trim())),
+    () =>
+      mentors.filter((mentor) =>
+        isUsableClasscardStaffId(mentor.externalId),
+      ),
     [mentors],
   );
   const visibleMentors = useMemo(() => {
@@ -119,7 +208,7 @@ export default function FetchDataPage() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  const run = async (action: "fetch-events" | "fetch-attendance") => {
+  const run = async (action: FetchAction, retryMentorIds?: string[]) => {
     if (!start || !end || start > end) {
       setNotice({
         type: "error",
@@ -127,7 +216,7 @@ export default function FetchDataPage() {
       });
       return;
     }
-    if (mode === "selected" && selected.length === 0) {
+    if (!retryMentorIds?.length && mode === "selected" && selected.length === 0) {
       setNotice({
         type: "error",
         message: "Select at least one mentor, or choose All Mentors.",
@@ -145,7 +234,9 @@ export default function FetchDataPage() {
     try {
       if (action === "fetch-events") {
         const chosenMentors =
-          mode === "all"
+          retryMentorIds?.length
+            ? eligible.filter((mentor) => retryMentorIds.includes(mentor.id))
+            : mode === "all"
             ? eligible
             : eligible.filter((mentor) => selected.includes(mentor.id));
         const uniqueByClasscardId = new Map<string, Mentor>();
@@ -180,18 +271,19 @@ export default function FetchDataPage() {
           const requestStartedAt = new Date().toISOString();
           const requestStarted = performance.now();
           try {
-            const response = await fetch("/api/classcard/integration", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
+            const { ok, payload } = await postClasscardWithRetry(
+              {
                 action: "fetch-events",
                 start,
                 end,
                 mentorIds: [mentor.id],
-              }),
-            });
-            const payload = await response.json();
-            if (!response.ok || !payload.success)
+              },
+              (nextAttempt, reason) =>
+                setProgressLabel(
+                  `Retrying events for ${mentorName} (attempt ${nextAttempt} of 3 after ${reason})…`,
+                ),
+            );
+            if (!ok || !payload.success)
               throw new Error(payload.error || "Classcard fetch failed.");
             const requestFailures = Array.isArray(payload.summary?.failures)
               ? payload.summary.failures
@@ -273,6 +365,10 @@ export default function FetchDataPage() {
           failedMentorRequests: failures.length,
           failures,
         });
+        setFailedMentorsByTab((current) => ({
+          ...current,
+          events: failures.map((failure) => failure.mentorId),
+        }));
         void fetch("/api/classcard/integration", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -283,7 +379,7 @@ export default function FetchDataPage() {
               logVersion: 2,
               start,
               end,
-              mode,
+              mode: retryMentorIds?.length ? "retry_failed" : mode,
               mentorsProcessed: mentorsToFetch.length,
               mentorsSucceeded: mentorOutcomes.filter(
                 (item) => item.status === "SUCCESS",
@@ -308,7 +404,9 @@ export default function FetchDataPage() {
         });
       } else {
         const chosenMentors =
-          mode === "all"
+          retryMentorIds?.length
+            ? eligible.filter((mentor) => retryMentorIds.includes(mentor.id))
+            : mode === "all"
             ? eligible
             : eligible.filter((mentor) => selected.includes(mentor.id));
         const uniqueByClasscardId = new Map<string, Mentor>();
@@ -322,13 +420,14 @@ export default function FetchDataPage() {
           throw new Error("No selected mentors have Classcard IDs.");
         setProgressLabel("Fetching attendance source data from Classcard…");
         setProgress(5);
-        const stageResponse = await fetch("/api/classcard/integration", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "stage-attendance", start, end }),
-        });
-        const staged = await stageResponse.json();
-        if (!stageResponse.ok || !staged.success || !staged.importId)
+        const { ok: stageOk, payload: staged } = await postClasscardWithRetry(
+          { action: "stage-attendance", start, end },
+          (nextAttempt, reason) =>
+            setProgressLabel(
+              `Retrying Classcard attendance source (attempt ${nextAttempt} of 3 after ${reason})…`,
+            ),
+        );
+        if (!stageOk || !staged.success || !staged.importId)
           throw new Error(
             staged.error || "Unable to fetch attendance from Classcard.",
           );
@@ -352,19 +451,20 @@ export default function FetchDataPage() {
           const requestStartedAt = new Date().toISOString();
           const requestStarted = performance.now();
           try {
-            const response = await fetch("/api/classcard/integration", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
+            const { ok, payload } = await postClasscardWithRetry(
+              {
                 action: "fetch-attendance",
                 start,
                 end,
                 mentorIds: [mentor.id],
                 importId: staged.importId,
-              }),
-            });
-            const payload = await response.json();
-            if (!response.ok || !payload.success)
+              },
+              (nextAttempt, reason) =>
+                setProgressLabel(
+                  `Retrying attendance matching for ${mentorName} (attempt ${nextAttempt} of 3 after ${reason})…`,
+                ),
+            );
+            if (!ok || !payload.success)
               throw new Error(payload.error || "Attendance matching failed.");
             for (const row of payload.attendance || []) {
               const key = `${row.eventId}:${row.studentExternalId}:${row.status}`;
@@ -427,6 +527,10 @@ export default function FetchDataPage() {
           failedMentorRequests: failures.length,
           failures,
         });
+        setFailedMentorsByTab((current) => ({
+          ...current,
+          attendance: failures.map((failure) => failure.mentorId),
+        }));
         void fetch("/api/classcard/integration", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -437,7 +541,7 @@ export default function FetchDataPage() {
               logVersion: 2,
               start,
               end,
-              mode,
+              mode: retryMentorIds?.length ? "retry_failed" : mode,
               mentorsProcessed: mentorsToProcess.length,
               mentorsSucceeded: mentorOutcomes.filter(
                 (item) => item.status === "SUCCESS",
@@ -492,6 +596,7 @@ export default function FetchDataPage() {
           Boolean(value && typeof value === "object"),
       )
     : [];
+  const failedMentorIds = failedMentorsByTab[tab];
 
   return (
     <AppShell>
@@ -703,19 +808,36 @@ export default function FetchDataPage() {
                 </div>
               )}
             </div>
-            <Button
-              leftIcon={<RefreshCw className="h-4 w-4" />}
-              disabled={loading || eligible.length === 0}
-              onClick={() =>
-                void run(tab === "events" ? "fetch-events" : "fetch-attendance")
-              }
-            >
-              {loading
-                ? "Fetching…"
-                : tab === "events"
-                  ? "Fetch Events"
-                  : "Fetch Attendance"}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                leftIcon={<RefreshCw className="h-4 w-4" />}
+                disabled={loading || eligible.length === 0}
+                onClick={() =>
+                  void run(tab === "events" ? "fetch-events" : "fetch-attendance")
+                }
+              >
+                {loading
+                  ? "Fetching…"
+                  : tab === "events"
+                    ? "Fetch Events"
+                    : "Fetch Attendance"}
+              </Button>
+              {failedMentorIds.length > 0 && (
+                <Button
+                  variant="outline"
+                  leftIcon={<RefreshCw className="h-4 w-4" />}
+                  disabled={loading}
+                  onClick={() =>
+                    void run(
+                      tab === "events" ? "fetch-events" : "fetch-attendance",
+                      failedMentorIds,
+                    )
+                  }
+                >
+                  Retry failed mentors ({failedMentorIds.length})
+                </Button>
+              )}
+            </div>
           </CardContent>
         </Card>
         {summary && (

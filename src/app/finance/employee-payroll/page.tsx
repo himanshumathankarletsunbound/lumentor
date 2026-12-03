@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Calculator,
+  CalendarDays,
   CheckCircle2,
   ClipboardCheck,
   Eye,
@@ -32,7 +33,7 @@ import { calculateEmployeePayrollLine } from "../../../lib/payroll/employee-calc
 type PayrollInput = {
   variablePercent: string;
   variableAmount: string;
-  additionalPayment: string;
+  bonusAmount: string;
 };
 
 type PayrollLine = {
@@ -49,10 +50,12 @@ type PayrollLine = {
   daysWorked: number;
   totalWorkingDays: number;
   leaveDays: number;
+  halfDays: number;
   fixedSalary: number;
   variablePercent: number;
   variableAmount: number;
   additionalPayment: number;
+  bonusAmount: number;
   variablePay: number;
   tdsPercent: number | null;
   tdsAmount: number;
@@ -82,7 +85,7 @@ type WorkArea = "payroll" | "saved" | "approval";
 const emptyInput = (): PayrollInput => ({
   variablePercent: "0",
   variableAmount: "0",
-  additionalPayment: "0",
+  bonusAmount: "0",
 });
 
 function monthLabel(month: string): string {
@@ -126,6 +129,9 @@ export default function EmployeePayrollPage() {
     type: "success" | "error";
     message: string;
   } | null>(null);
+  const [attendanceEmployee, setAttendanceEmployee] = useState<PayrollLine | null>(null);
+  const [attendanceDays, setAttendanceDays] = useState<Record<string, string>>({});
+  const [attendanceLoading, setAttendanceLoading] = useState(false);
 
   const loadHistory = async () => {
     const response = await fetch("/api/employee-payroll");
@@ -186,27 +192,69 @@ export default function EmployeePayrollPage() {
     const input = inputs[line.employeeId] || {
       variablePercent: String(line.variablePercent || 0),
       variableAmount: String(line.variableAmount || 0),
-      additionalPayment: String(line.additionalPayment || 0),
+      bonusAmount: String(line.bonusAmount || 0),
     };
     const variablePercent = Math.min(
       999.99,
       Math.max(0, Number(input.variablePercent || 0)),
     );
     const variableAmount = Math.max(0, Number(input.variableAmount || 0));
-    const additionalPayment = Math.max(
-      0,
-      Number(input.additionalPayment || 0),
-    );
+    const bonusAmount = Math.max(0, Number(input.bonusAmount || 0));
     return calculateEmployeePayrollLine({
       fixedSalary: line.fixedSalary,
       variableAmount,
       variablePercent,
-      additionalDeduction: additionalPayment,
+      additionalDeduction: 0,
+      bonusAmount,
       daysWorked: line.daysWorked,
       totalWorkingDays: line.totalWorkingDays,
       tdsEnabled: line.employee.tdsEnabled,
       tdsPercent: Number(line.employee.tdsPercent || 0),
     });
+  };
+
+  const openAttendanceCalendar = async (line: PayrollLine) => {
+    setAttendanceEmployee(line);
+    setAttendanceLoading(true);
+    try {
+      const response = await fetch(
+        `/api/employee-attendance?employeeId=${encodeURIComponent(line.employeeId)}&month=${encodeURIComponent(month)}`,
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || "Unable to load attendance.");
+      }
+      setAttendanceDays(
+        Object.fromEntries(
+          (payload.attendance || []).map((item: { date: string; status: string }) => [
+            item.date.slice(0, 10),
+            item.status,
+          ]),
+        ),
+      );
+    } catch (error) {
+      setNotice({
+        type: "error",
+        message: error instanceof Error ? error.message : "Unable to load attendance.",
+      });
+      setAttendanceEmployee(null);
+    } finally {
+      setAttendanceLoading(false);
+    }
+  };
+
+  const updateAttendanceStatus = async (date: string, status: string) => {
+    if (!attendanceEmployee) return;
+    const response = await fetch("/api/employee-attendance", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ employeeId: attendanceEmployee.employeeId, date, status }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error || "Unable to update attendance.");
+    }
+    setAttendanceDays((current) => ({ ...current, [date]: status }));
   };
 
   const previewTotal = batch
@@ -239,7 +287,7 @@ export default function EmployeePayrollPage() {
             {
               variablePercent: String(line.variablePercent || 0),
               variableAmount: String(line.variableAmount || 0),
-              additionalPayment: String(line.additionalPayment || 0),
+              bonusAmount: String(line.bonusAmount || 0),
             },
           ]),
         ),
@@ -278,7 +326,7 @@ export default function EmployeePayrollPage() {
           {
             variablePercent: String(line.variablePercent || 0),
             variableAmount: String(line.variableAmount || 0),
-            additionalPayment: String(line.additionalPayment || 0),
+            bonusAmount: String(line.bonusAmount || 0),
           },
         ]),
       ),
@@ -483,10 +531,10 @@ export default function EmployeePayrollPage() {
                           <TableHead>Variable % (100% = 1× base)</TableHead>
                           <TableHead>Variable base</TableHead>
                           <TableHead>Variable earned</TableHead>
-                          <TableHead>Additional deduction</TableHead>
                           <TableHead>TDS</TableHead>
                           <TableHead>Employment salary</TableHead>
                           <TableHead>Approved mentor payout</TableHead>
+                          <TableHead>Actions</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -546,22 +594,6 @@ export default function EmployeePayrollPage() {
                                 />
                               </TableCell>
                               <TableCell>
-                                <input
-                                  aria-label={`Additional deduction for ${line.employee.firstName}`}
-                                  className="w-24 rounded border border-slate-300 p-1.5 text-right"
-                                  type="number"
-                                  min="0"
-                                  value={input.additionalPayment}
-                                  onChange={(event) =>
-                                    updateInput(
-                                      line.employeeId,
-                                      "additionalPayment",
-                                      event.target.value,
-                                    )
-                                  }
-                                />
-                              </TableCell>
-                              <TableCell>
                                 {line.employee.tdsEnabled
                                   ? `${line.employee.tdsPercent || 0}% · ${formatCurrency(preview.tdsAmount, "INR")}`
                                   : "Not applicable"}
@@ -574,12 +606,61 @@ export default function EmployeePayrollPage() {
                                   ? formatCurrency(line.mentorPayout, "INR")
                                   : "—"}
                               </TableCell>
+                              <TableCell>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  leftIcon={<CalendarDays className="h-3.5 w-3.5" />}
+                                  onClick={() => void openAttendanceCalendar(line)}
+                                >
+                                  View attendance
+                                </Button>
+                              </TableCell>
                             </TableRow>
                           );
                         })}
                       </TableBody>
                     </Table>
                   </div>
+                  <Card>
+                    <CardHeader
+                      title="Employee bonuses"
+                      subtitle="Add a bonus for an employee. Bonuses are included in the calculation and apply only to employee payroll."
+                    />
+                    <CardContent className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Employee ID</TableHead>
+                            <TableHead>Employee</TableHead>
+                            <TableHead>Bonus amount</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {batch.lines.map((line) => {
+                            const input = inputs[line.employeeId] || emptyInput();
+                            return (
+                              <TableRow key={`bonus-${line.employeeId}`}>
+                                <TableCell className="font-mono text-xs">{line.employee.employeeCode}</TableCell>
+                                <TableCell>{line.employee.firstName} {line.employee.lastName}</TableCell>
+                                <TableCell>
+                                  <input
+                                    aria-label={`Bonus amount for ${line.employee.firstName}`}
+                                    className="w-32 rounded border border-slate-300 p-1.5 text-right"
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    value={input.bonusAmount}
+                                    onChange={(event) => updateInput(line.employeeId, "bonusAmount", event.target.value)}
+                                  />
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
                     <div>
                       <p className="text-xs text-slate-500">
@@ -910,6 +991,39 @@ export default function EmployeePayrollPage() {
               </aside>
             </div>
           )}
+        </Modal>
+        <Modal
+          isOpen={Boolean(attendanceEmployee)}
+          onClose={() => setAttendanceEmployee(null)}
+          maxWidth="4xl"
+          title={attendanceEmployee ? `${attendanceEmployee.employee.firstName} ${attendanceEmployee.employee.lastName} attendance` : "Attendance"}
+          subtitle={`${monthLabel(month)} · Present, absent, or half day`}
+        >
+          {attendanceLoading ? (
+            <p className="p-4 text-sm text-slate-500">Loading attendance…</p>
+          ) : attendanceEmployee ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+              {Array.from({ length: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate() }, (_, index) => {
+                const day = index + 1;
+                const date = `${month}-${String(day).padStart(2, "0")}`;
+                const status = attendanceDays[date] || "ABSENT";
+                return (
+                  <div key={date} className="rounded-lg border border-slate-200 bg-white p-2">
+                    <p className="text-xs font-semibold text-slate-700">{day}</p>
+                    <select
+                      className="mt-2 w-full rounded border border-slate-300 p-1 text-xs"
+                      value={status}
+                      onChange={(event) => void updateAttendanceStatus(date, event.target.value).catch((error: unknown) => setNotice({ type: "error", message: error instanceof Error ? error.message : "Unable to update attendance." }))}
+                    >
+                      <option value="PRESENT">Present</option>
+                      <option value="ABSENT">Absent</option>
+                      <option value="HALF_DAY">Half day</option>
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
         </Modal>
       </div>
     </AppShell>

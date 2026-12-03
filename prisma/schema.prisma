@@ -322,6 +322,7 @@ model EmployeeMonthlyAttendance {
   month            String
   totalWorkingDays Int
   daysWorked       Int
+  halfDays         Int      @default(0)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -368,11 +369,13 @@ model EmployeePayrollLine {
   employee          Employee             @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   totalWorkingDays  Int
   daysWorked        Int
-  leaveDays         Int
+  leaveDays         Decimal            @db.Decimal(6, 2)
+  halfDays          Int                @default(0)
   fixedSalary       Decimal              @db.Decimal(12, 2)
   variablePercent   Decimal              @default(0) @db.Decimal(5, 2)
   variableAmount    Decimal              @default(0) @db.Decimal(12, 2)
   additionalPayment Decimal              @default(0) @db.Decimal(12, 2)
+  bonusAmount       Decimal              @default(0) @db.Decimal(12, 2)
   tdsPercent        Decimal?             @db.Decimal(5, 2)
   tdsAmount         Decimal              @default(0) @db.Decimal(12, 2)
   variablePay       Decimal              @db.Decimal(12, 2)

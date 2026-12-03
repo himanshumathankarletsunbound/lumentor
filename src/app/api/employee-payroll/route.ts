@@ -11,7 +11,7 @@ const approvedStatuses = ["APPROVED", "LOCKED", "PAID"] as const;
 type EmployeePayrollInput = {
   variablePercent?: unknown;
   variableAmount?: unknown;
-  additionalPayment?: unknown;
+  bonusAmount?: unknown;
 };
 
 function nonNegativeNumber(value: unknown, field: string): number {
@@ -46,11 +46,13 @@ type BatchWithLines = Awaited<
     employeeId: string;
     totalWorkingDays: number;
     daysWorked: number;
-    leaveDays: number;
+    leaveDays: { toString(): string };
+    halfDays: number;
     fixedSalary: { toString(): string };
     variablePercent: { toString(): string };
     variableAmount: { toString(): string };
     additionalPayment: { toString(): string };
+    bonusAmount: { toString(): string };
     tdsPercent: { toString(): string } | null;
     tdsAmount: { toString(): string };
     variablePay: { toString(): string };
@@ -74,9 +76,12 @@ function serializeBatch(
     const mentorId = line.employee.user?.mentorId || null;
     return {
       ...line,
+      daysWorked: Number(line.daysWorked) + Number(line.halfDays || 0) * 0.5,
       fixedSalary: Number(line.fixedSalary),
+      leaveDays: Number(line.leaveDays),
       variablePercent: Number(line.variablePercent),
       variableAmount: Number(line.variableAmount),
+      bonusAmount: Number(line.bonusAmount),
       additionalPayment: Number(line.additionalPayment),
       tdsPercent: line.tdsPercent === null ? null : Number(line.tdsPercent),
       tdsAmount: Number(line.tdsAmount),
@@ -248,10 +253,15 @@ export async function POST(req: NextRequest) {
     create = staff.map((employee) => {
       const attendance = employee.monthlyAttendance[0];
       const totalWorkingDays = attendance?.totalWorkingDays || 30;
-      const daysWorked = Math.min(
+      const fullDaysWorked = Math.min(
         totalWorkingDays,
         Math.max(0, attendance?.daysWorked || 0),
       );
+      const halfDays = Math.max(0, Math.min(
+        totalWorkingDays - fullDaysWorked,
+        attendance?.halfDays || 0,
+      ));
+      const daysWorked = fullDaysWorked + halfDays * 0.5;
       const input = (lines[employee.id] || {}) as EmployeePayrollInput;
       const variablePercent = nonNegativeNumber(
         input.variablePercent,
@@ -266,16 +276,14 @@ export async function POST(req: NextRequest) {
           : employee.variablePay,
         "Variable amount",
       );
-      const additionalPayment = nonNegativeNumber(
-        input.additionalPayment,
-        "Additional payment",
-      );
+      const bonusAmount = nonNegativeNumber(input.bonusAmount, "Bonus amount");
       const fixedSalary = Number(employee.fixedPay);
       const calculation = calculateEmployeePayrollLine({
         fixedSalary,
         variableAmount,
         variablePercent,
-        additionalDeduction: additionalPayment,
+        additionalDeduction: 0,
+        bonusAmount,
         daysWorked,
         totalWorkingDays,
         tdsEnabled: employee.tdsEnabled,
@@ -284,12 +292,14 @@ export async function POST(req: NextRequest) {
       return {
         employeeId: employee.id,
         totalWorkingDays,
-        daysWorked,
+        daysWorked: fullDaysWorked,
         leaveDays: totalWorkingDays - daysWorked,
+        halfDays,
         fixedSalary,
         variablePercent,
         variableAmount,
-        additionalPayment,
+        additionalPayment: 0,
+        bonusAmount,
         tdsPercent: employee.tdsEnabled
           ? Number(employee.tdsPercent || 0)
           : null,
@@ -318,6 +328,7 @@ export async function POST(req: NextRequest) {
         const employee = staff[index];
         return {
           ...line,
+          daysWorked: line.daysWorked + line.halfDays * 0.5,
           employee: {
             employeeCode: employee.employeeCode,
             firstName: employee.firstName,

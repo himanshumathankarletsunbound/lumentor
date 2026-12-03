@@ -302,6 +302,7 @@ export function BulkPayrollWorkspace() {
       variableAmount: validVariableAmount,
       variablePercent: validPercent,
       additionalDeduction: validAdditionalPayment,
+      bonusAmount: 0,
       daysWorked: line.daysWorked,
       totalWorkingDays: line.totalWorkingDays,
       tdsEnabled: line.employee.tdsEnabled,

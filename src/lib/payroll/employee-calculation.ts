@@ -3,6 +3,7 @@ export type EmployeePayrollCalculationInput = {
   variableAmount: number;
   variablePercent: number;
   additionalDeduction: number;
+  bonusAmount: number;
   daysWorked: number;
   totalWorkingDays: number;
   tdsEnabled: boolean;
@@ -33,7 +34,7 @@ export function calculateEmployeePayrollLine(
   const grossBeforeTds = Math.max(
     0,
     Math.round(
-      proratedFixedSalary + variablePay - input.additionalDeduction,
+      proratedFixedSalary + variablePay + input.bonusAmount - input.additionalDeduction,
     ),
   );
   const tdsAmount = input.tdsEnabled

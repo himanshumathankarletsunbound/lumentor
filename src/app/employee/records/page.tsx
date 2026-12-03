@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   KeyRound,
+  Trash2,
   UserPlus,
 } from "lucide-react";
 import { AppShell } from "../../../components/layout/AppShell";
@@ -17,6 +18,7 @@ import { Button } from "../../../components/ui/Button";
 import { Card, CardContent, CardHeader } from "../../../components/ui/Card";
 import { Drawer } from "../../../components/ui/Drawer";
 import { Modal } from "../../../components/ui/Modal";
+import { DeleteConfirmModal } from "../../../components/ui/DeleteConfirmModal";
 import { Tabs } from "../../../components/ui/Tabs";
 import {
   Table,
@@ -90,6 +92,8 @@ export default function EmployeeRecords() {
   );
   const [profileTab, setProfileTab] = useState("overview");
   const [profileUser, setProfileUser] = useState<EmployeeUser | null>(null);
+  const [deletingEmployee, setDeletingEmployee] = useState<Employee | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const loadEmployees = async () => {
     const response = await fetch("/api/employees");
@@ -282,6 +286,35 @@ export default function EmployeeRecords() {
         : current,
     );
     setNotice("Employee earnings settings updated.");
+  };
+
+  const deleteEmployee = async () => {
+    if (!deletingEmployee) return;
+    setIsDeleting(true);
+    try {
+      const response = await fetch(
+        `/api/employees?id=${encodeURIComponent(deletingEmployee.id)}`,
+        { method: "DELETE" },
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || "Unable to delete employee.");
+      }
+      setEmployees((current) =>
+        current.filter((employee) => employee.id !== deletingEmployee.id),
+      );
+      setSelectedEmployee(null);
+      setDeletingEmployee(null);
+      setNotice(payload.message || "Employee deleted.");
+    } catch (deleteError) {
+      setNotice(
+        deleteError instanceof Error
+          ? deleteError.message
+          : "Unable to delete employee.",
+      );
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -797,24 +830,42 @@ export default function EmployeeRecords() {
                 onChange={setProfileTab}
               />
               {profileTab === "overview" && (
-                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                  <p>
-                    <strong>Email:</strong> {selectedEmployee.email}
-                  </p>
-                  <p>
-                    <strong>Phone:</strong> {selectedEmployee.phone || "—"}
-                  </p>
-                  <p>
-                    <strong>Department:</strong>{" "}
-                    {selectedEmployee.department || "—"}
-                  </p>
-                  <p>
-                    <strong>Job title:</strong>{" "}
-                    {selectedEmployee.jobTitle || "—"}
-                  </p>
-                  <p>
-                    <strong>Status:</strong> {selectedEmployee.status}
-                  </p>
+                <div className="space-y-4">
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <p>
+                      <strong>Email:</strong> {selectedEmployee.email}
+                    </p>
+                    <p>
+                      <strong>Phone:</strong> {selectedEmployee.phone || "—"}
+                    </p>
+                    <p>
+                      <strong>Department:</strong>{" "}
+                      {selectedEmployee.department || "—"}
+                    </p>
+                    <p>
+                      <strong>Job title:</strong>{" "}
+                      {selectedEmployee.jobTitle || "—"}
+                    </p>
+                    <p>
+                      <strong>Status:</strong> {selectedEmployee.status}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
+                    <p className="font-semibold text-rose-900">Danger zone</p>
+                    <p className="mt-1 text-rose-800">
+                      Permanently delete this employee record and its linked
+                      attendance, leave, and payroll-line data.
+                    </p>
+                    <Button
+                      className="mt-3"
+                      size="sm"
+                      variant="danger"
+                      leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+                      onClick={() => setDeletingEmployee(selectedEmployee)}
+                    >
+                      Delete employee
+                    </Button>
+                  </div>
                 </div>
               )}
               {profileTab === "attendance" && (
@@ -878,6 +929,18 @@ export default function EmployeeRecords() {
             </div>
           )}
         </Drawer>
+
+        {deletingEmployee && (
+          <DeleteConfirmModal
+            isOpen={Boolean(deletingEmployee)}
+            title="Delete employee record"
+            recordName={`${deletingEmployee.firstName} ${deletingEmployee.lastName} (${deletingEmployee.employeeCode})`}
+            recordType="employee"
+            isDeleting={isDeleting}
+            onConfirm={() => void deleteEmployee()}
+            onClose={() => setDeletingEmployee(null)}
+          />
+        )}
       </div>
     </AppShell>
   );

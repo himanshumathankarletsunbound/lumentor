@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
+import { Trash2 } from "lucide-react";
 import { AppShell } from "../../../../components/layout/AppShell";
 import {
   EmployeeEarningsEditor,
@@ -12,6 +13,8 @@ import {
   CardContent,
   CardHeader,
 } from "../../../../components/ui/Card";
+import { Button } from "../../../../components/ui/Button";
+import { DeleteConfirmModal } from "../../../../components/ui/DeleteConfirmModal";
 
 type Employee = EmployeeCompensation & {
   employeeCode: string;
@@ -28,6 +31,8 @@ function EmployeeProfileContent() {
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [tab, setTab] = useState("overview");
   const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,6 +83,30 @@ function EmployeeProfileContent() {
     );
   };
 
+  const deleteEmployee = async () => {
+    if (!employee) return;
+    setDeleting(true);
+    try {
+      const response = await fetch(
+        `/api/employees?id=${encodeURIComponent(employee.id)}`,
+        { method: "DELETE" },
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || "Unable to delete employee.");
+      }
+      window.location.assign("/employee/records");
+    } catch (deleteError) {
+      setError(
+        deleteError instanceof Error
+          ? deleteError.message
+          : "Unable to delete employee.",
+      );
+      setDeleting(false);
+      setShowDeleteConfirmation(false);
+    }
+  };
+
   return (
     <AppShell>
       <div className="space-y-5">
@@ -110,10 +139,28 @@ function EmployeeProfileContent() {
           <CardHeader title={tab[0].toUpperCase() + tab.slice(1)} />
           <CardContent>
             {tab === "overview" && (
-              <div className="grid gap-2 text-sm">
-                <p>Department: {employee.department || "—"}</p>
-                <p>Job title: {employee.jobTitle || "—"}</p>
-                <p>Status: {employee.status}</p>
+              <div className="space-y-4">
+                <div className="grid gap-2 text-sm">
+                  <p>Department: {employee.department || "—"}</p>
+                  <p>Job title: {employee.jobTitle || "—"}</p>
+                  <p>Status: {employee.status}</p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
+                  <p className="font-semibold text-rose-900">Danger zone</p>
+                  <p className="mt-1 text-sm text-rose-800">
+                    Permanently delete this employee record and linked employee
+                    attendance, leave, and payroll-line data.
+                  </p>
+                  <Button
+                    className="mt-3"
+                    size="sm"
+                    variant="danger"
+                    leftIcon={<Trash2 className="h-4 w-4" />}
+                    onClick={() => setShowDeleteConfirmation(true)}
+                  >
+                    Delete employee
+                  </Button>
+                </div>
               </div>
             )}
             {tab === "attendance" && (
@@ -142,6 +189,17 @@ function EmployeeProfileContent() {
             )}
           </CardContent>
         </Card>
+        {employee && (
+          <DeleteConfirmModal
+            isOpen={showDeleteConfirmation}
+            title="Delete employee record"
+            recordName={`${employee.firstName} ${employee.lastName} (${employee.employeeCode})`}
+            recordType="employee"
+            isDeleting={deleting}
+            onConfirm={() => void deleteEmployee()}
+            onClose={() => setShowDeleteConfirmation(false)}
+          />
+        )}
       </div>
     </AppShell>
   );

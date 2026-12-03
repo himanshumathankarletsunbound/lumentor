@@ -231,3 +231,42 @@ export async function PATCH(req: NextRequest) {
     );
   }
 }
+
+export async function DELETE(req: NextRequest) {
+  await ensureServerPersistence();
+  const denied = await authorizationErrorAsync(req, "employee_records", "delete");
+  if (denied) return denied;
+
+  const id = String(req.nextUrl.searchParams.get("id") || "").trim();
+  if (!id) {
+    return NextResponse.json({ success: false, error: "Employee ID is required." }, { status: 400 });
+  }
+  const existing = await prisma.employee.findUnique({
+    where: { id },
+    select: { id: true, firstName: true, lastName: true, employeeCode: true, branchId: true },
+  });
+  if (!existing) {
+    return NextResponse.json({ success: false, error: "Employee record not found." }, { status: 404 });
+  }
+
+  const actor = await getSessionUserAsync(req);
+  await prisma.$transaction(async (transaction) => {
+    await transaction.employee.delete({ where: { id } });
+    if (actor) {
+      await transaction.auditEvent.create({
+        data: {
+          userId: actor.id,
+          action: "EMPLOYEE_DELETED",
+          entityType: "Employee",
+          entityId: id,
+          details: `Deleted employee ${existing.firstName} ${existing.lastName} (${existing.employeeCode}). Linked attendance, leave, and employee payroll-line records were removed by database cascade; any linked platform user was retained without an employee link.`,
+          branchId: existing.branchId,
+        },
+      });
+    }
+  });
+  return NextResponse.json({
+    success: true,
+    message: `Employee ${existing.firstName} ${existing.lastName} was deleted.`,
+  });
+}

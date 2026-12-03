@@ -624,24 +624,11 @@ export default function EmployeePayrollPage() {
                                   }
                                 />
                               </TableCell>
+                              <TableCell className="font-medium text-slate-700">
+                                {formatCurrency(Number(line.variableAmount || 0), "INR")}
+                              </TableCell>
                               <TableCell className="font-medium text-emerald-700">
                                 +{formatCurrency(preview.variablePay, "INR")}
-                              </TableCell>
-                              <TableCell>
-                                <input
-                                  aria-label={`Variable amount for ${line.employee.firstName}`}
-                                  className="w-24 rounded border border-slate-300 p-1.5 text-right"
-                                  type="number"
-                                  min="0"
-                                  value={input.variableAmount}
-                                  onChange={(event) =>
-                                    updateInput(
-                                      line.employeeId,
-                                      "variableAmount",
-                                      event.target.value,
-                                    )
-                                  }
-                                />
                               </TableCell>
                               <TableCell>
                                 {line.employee.tdsEnabled

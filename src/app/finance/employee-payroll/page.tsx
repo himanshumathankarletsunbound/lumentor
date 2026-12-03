@@ -133,6 +133,7 @@ export default function EmployeePayrollPage() {
   const [attendanceDays, setAttendanceDays] = useState<Record<string, string>>({});
   const [attendanceOriginalDays, setAttendanceOriginalDays] = useState<Record<string, string>>({});
   const [attendanceLoading, setAttendanceLoading] = useState(false);
+  const [bonusDraft, setBonusDraft] = useState("");
 
   const loadHistory = async () => {
     const response = await fetch("/api/employee-payroll");
@@ -234,6 +235,7 @@ export default function EmployeePayrollPage() {
 
   const openAttendanceCalendar = async (line: PayrollLine) => {
     setAttendanceEmployee(line);
+    setBonusDraft("");
     setAttendanceLoading(true);
     try {
       const response = await fetch(
@@ -670,45 +672,6 @@ export default function EmployeePayrollPage() {
                       </TableBody>
                     </Table>
                   </div>
-                  <Card>
-                    <CardHeader
-                      title="Employee bonuses"
-                      subtitle="Add a bonus for an employee. Bonuses are included in the calculation and apply only to employee payroll."
-                    />
-                    <CardContent className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Employee ID</TableHead>
-                            <TableHead>Employee</TableHead>
-                            <TableHead>Bonus amount</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {batch.lines.map((line) => {
-                            const input = inputs[line.employeeId] || emptyInput();
-                            return (
-                              <TableRow key={`bonus-${line.employeeId}`}>
-                                <TableCell className="font-mono text-xs">{line.employee.employeeCode}</TableCell>
-                                <TableCell>{line.employee.firstName} {line.employee.lastName}</TableCell>
-                                <TableCell>
-                                  <input
-                                    aria-label={`Bonus amount for ${line.employee.firstName}`}
-                                    className="w-32 rounded border border-slate-300 p-1.5 text-right"
-                                    type="number"
-                                    min="0"
-                                    step="0.01"
-                                    value={input.bonusAmount}
-                                    onChange={(event) => updateInput(line.employeeId, "bonusAmount", event.target.value)}
-                                  />
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                    </CardContent>
-                  </Card>
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
                     <div>
                       <p className="text-xs text-slate-500">
@@ -1081,34 +1044,33 @@ export default function EmployeePayrollPage() {
                 ))}
               </div>
               <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)]">
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
-                      <tr><th className="px-4 py-3">Date</th><th className="px-4 py-3">Attendance</th><th className="px-4 py-3">Credit</th><th className="px-4 py-3">Action</th></tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {Array.from({ length: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate() }, (_, index) => {
-                        const day = index + 1;
-                        const date = `${month}-${String(day).padStart(2, "0")}`;
-                        const status = attendanceDays[date] || "UNMARKED";
-                        return <tr key={date}>
-                          <td className="px-4 py-3 font-medium text-slate-700">{new Date(`${date}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}</td>
-                          <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${status === "PRESENT" ? "bg-emerald-50 text-emerald-700" : status === "HALF_DAY" ? "bg-amber-50 text-amber-700" : status === "ABSENT" ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}`}>{status === "HALF_DAY" ? "Half day" : status === "PRESENT" ? "Present" : status === "ABSENT" ? "Absent" : "Unmarked"}</span></td>
-                          <td className="px-4 py-3">{status === "PRESENT" ? "1 day" : status === "HALF_DAY" ? "0.5 day" : "0 days"}</td>
-                          <td className="px-4 py-3"><select className="rounded border border-slate-300 p-1.5" value={status} onChange={(event) => updateAttendanceStatus(date, event.target.value)}><option value="UNMARKED">Unmarked</option><option value="PRESENT">Present</option><option value="ABSENT">Absent</option><option value="HALF_DAY">Half day</option></select></td>
-                        </tr>;
-                      })}
-                    </tbody>
-                  </table>
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <div className="grid grid-cols-7 gap-2 text-center text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => <div key={day} className="py-2">{day}</div>)}
+                  </div>
+                  <div className="grid grid-cols-7 gap-2">
+                    {Array.from({ length: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1).getDay() }).map((_, index) => <div key={`empty-${index}`} />)}
+                    {Array.from({ length: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate() }, (_, index) => {
+                      const day = index + 1;
+                      const date = `${month}-${String(day).padStart(2, "0")}`;
+                      const status = attendanceDays[date] || "UNMARKED";
+                      const tone = status === "PRESENT" ? "border-emerald-200 bg-emerald-50" : status === "HALF_DAY" ? "border-amber-200 bg-amber-50" : status === "ABSENT" ? "border-rose-200 bg-rose-50" : "border-slate-200 bg-slate-50";
+                      return <div key={date} className={`min-h-[82px] rounded-lg border p-2 ${tone}`}>
+                        <div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-700">{day}</span><span className="text-[10px] text-slate-400">{status === "PRESENT" ? "1" : status === "HALF_DAY" ? "0.5" : "0"}</span></div>
+                        <select aria-label={`Attendance for ${date}`} className="mt-3 w-full rounded border border-white/80 bg-white/80 p-1 text-[10px]" value={status} onChange={(event) => updateAttendanceStatus(date, event.target.value)}><option value="UNMARKED">Unmarked</option><option value="PRESENT">Present</option><option value="ABSENT">Absent</option><option value="HALF_DAY">Half day</option></select>
+                      </div>;
+                    })}
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-3 text-[11px] text-slate-500"><span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-500" />Present</span><span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-amber-500" />Half day</span><span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-rose-500" />Absent</span><span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-slate-400" />Unmarked</span></div>
                 </div>
                 <div className="space-y-4">
                   <Card>
                     <CardHeader title="Employee bonus" subtitle="Employee-only earning" />
                     <CardContent>
-                      <label className="block text-xs font-semibold text-slate-700">Bonus amount
-                        <input type="number" min="0" step="0.01" className="mt-1.5 w-full rounded border border-slate-300 p-2" value={(inputs[attendanceEmployee.employeeId] || emptyInput()).bonusAmount} onChange={(event) => updateInput(attendanceEmployee.employeeId, "bonusAmount", event.target.value)} />
+                      <label className="block text-xs font-semibold text-slate-700">Enter bonus amount
+                        <div className="mt-1.5 flex gap-2"><input type="number" min="0" step="0.01" className="min-w-0 flex-1 rounded border border-slate-300 p-2" value={bonusDraft} onChange={(event) => setBonusDraft(event.target.value)} placeholder="0.00" /><Button size="sm" variant="outline" onClick={() => { const amount = Math.max(0, Number(bonusDraft || 0)); if (!amount) return; const current = Number((inputs[attendanceEmployee.employeeId] || emptyInput()).bonusAmount || 0); updateInput(attendanceEmployee.employeeId, "bonusAmount", String(current + amount)); setBonusDraft(""); }}>Add</Button></div>
                       </label>
-                      <p className="mt-2 text-xs text-slate-500">This bonus is added to the employee payroll calculation only.</p>
+                      <p className="mt-2 text-xs text-slate-500">Added bonus: <strong>{formatCurrency(Number((inputs[attendanceEmployee.employeeId] || emptyInput()).bonusAmount || 0), "INR")}</strong>. It applies only to this employee payroll.</p>
                     </CardContent>
                   </Card>
                   <Card>

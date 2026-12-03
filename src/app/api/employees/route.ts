@@ -6,6 +6,33 @@ import {
 import { prisma } from "../../../lib/db/prisma";
 import { ensureServerPersistence } from "../../../lib/db/server-initialization";
 
+function serializeEmployee<
+  T extends {
+    fixedPay: { toString(): string };
+    variablePay: { toString(): string };
+    tdsPercent: { toString(): string } | null;
+  },
+>(employee: T) {
+  return {
+    ...employee,
+    fixedPay: Number(employee.fixedPay),
+    variablePay: Number(employee.variablePay),
+    tdsPercent:
+      employee.tdsPercent === null ? null : Number(employee.tdsPercent),
+  };
+}
+
+function compensationAmount(value: unknown, label: string): number {
+  if (value === null || value === undefined || String(value).trim() === "") {
+    throw new Error(`${label} is required.`);
+  }
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 9_999_999_999.99) {
+    throw new Error(`${label} must be a valid non-negative amount.`);
+  }
+  return Math.round(amount * 100) / 100;
+}
+
 export async function GET(req: NextRequest) {
   await ensureServerPersistence();
   const denied = await authorizationErrorAsync(req, "employee_records", "view");
@@ -20,7 +47,10 @@ export async function GET(req: NextRequest) {
     include: { branch: { select: { name: true } } },
     orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
   });
-  return NextResponse.json({ success: true, employees });
+  return NextResponse.json({
+    success: true,
+    employees: employees.map(serializeEmployee),
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -76,13 +106,126 @@ export async function POST(req: NextRequest) {
       },
       include: { branch: { select: { name: true } } },
     });
-    return NextResponse.json({ success: true, employee }, { status: 201 });
+    return NextResponse.json(
+      { success: true, employee: serializeEmployee(employee) },
+      { status: 201 },
+    );
   } catch (error) {
     return NextResponse.json(
       {
         success: false,
         error:
           error instanceof Error ? error.message : "Unable to create employee.",
+      },
+      { status: 400 },
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  await ensureServerPersistence();
+  const denied = await authorizationErrorAsync(
+    req,
+    "employee_records",
+    "edit",
+  );
+  if (denied) return denied;
+
+  const actor = await getSessionUserAsync(req);
+  const body = await req.json().catch(() => ({}));
+  const id = String(body.id || "").trim();
+  if (!id) {
+    return NextResponse.json(
+      { success: false, error: "Employee ID is required." },
+      { status: 400 },
+    );
+  }
+  if (typeof body.tdsEnabled !== "boolean") {
+    return NextResponse.json(
+      { success: false, error: "TDS applicability must be selected." },
+      { status: 400 },
+    );
+  }
+
+  try {
+    const fixedPay = compensationAmount(body.fixedPay, "Fixed salary");
+    const variablePay = compensationAmount(body.variablePay, "Variable salary");
+    if (
+      body.tdsEnabled &&
+      (body.tdsPercent === null ||
+        body.tdsPercent === undefined ||
+        String(body.tdsPercent).trim() === "")
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Enter the TDS percentage." },
+        { status: 400 },
+      );
+    }
+    const tdsPercent = body.tdsEnabled ? Number(body.tdsPercent) : null;
+    if (
+      body.tdsEnabled &&
+      (!Number.isFinite(tdsPercent) || tdsPercent! < 0 || tdsPercent! > 100)
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "TDS percentage must be between 0 and 100.",
+        },
+        { status: 400 },
+      );
+    }
+
+    const existing = await prisma.employee.findUnique({
+      where: { id },
+      select: { id: true, firstName: true, lastName: true },
+    });
+    if (!existing) {
+      return NextResponse.json(
+        { success: false, error: "Employee record not found." },
+        { status: 404 },
+      );
+    }
+
+    const employee = await prisma.$transaction(async (transaction) => {
+      const updated = await transaction.employee.update({
+        where: { id },
+        data: {
+          fixedPay,
+          variablePay,
+          tdsEnabled: body.tdsEnabled,
+          tdsPercent:
+            tdsPercent === null ? null : Math.round(tdsPercent * 100) / 100,
+        },
+        include: { branch: { select: { name: true } } },
+      });
+      if (actor) {
+        await transaction.auditEvent.create({
+          data: {
+            userId: actor.id,
+            action: "EMPLOYEE_COMPENSATION_UPDATED",
+            entityType: "Employee",
+            entityId: id,
+            details: `Updated employee compensation for ${existing.firstName} ${existing.lastName}: fixed salary ₹${fixedPay.toFixed(2)}, variable salary ₹${variablePay.toFixed(2)}, TDS ${body.tdsEnabled ? `${tdsPercent}%` : "not applicable"}.`,
+            branchId: updated.branchId,
+          },
+        });
+      }
+      return updated;
+    });
+
+    return NextResponse.json({
+      success: true,
+      employee: serializeEmployee(employee),
+      message: "Employee earnings settings updated.",
+    });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unable to update employee earnings settings.",
       },
       { status: 400 },
     );

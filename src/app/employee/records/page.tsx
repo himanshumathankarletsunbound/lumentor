@@ -9,6 +9,10 @@ import {
   UserPlus,
 } from "lucide-react";
 import { AppShell } from "../../../components/layout/AppShell";
+import {
+  EmployeeEarningsEditor,
+  type EmployeeCompensation,
+} from "../../../components/employee/EmployeeEarningsEditor";
 import { Button } from "../../../components/ui/Button";
 import { Card, CardContent, CardHeader } from "../../../components/ui/Card";
 import { Drawer } from "../../../components/ui/Drawer";
@@ -32,6 +36,10 @@ type Employee = {
   phone?: string | null;
   department?: string | null;
   jobTitle?: string | null;
+  fixedPay: number;
+  variablePay: number;
+  tdsEnabled: boolean;
+  tdsPercent: number | null;
   status: string;
 };
 type EmployeeUser = {
@@ -258,6 +266,22 @@ export default function EmployeeRecords() {
         ? "Portal user created and invitation sent."
         : "Portal user created.",
     );
+  };
+
+  const updateProfileCompensation = (compensation: EmployeeCompensation) => {
+    setEmployees((current) =>
+      current.map((employee) =>
+        employee.id === compensation.id
+          ? { ...employee, ...compensation }
+          : employee,
+      ),
+    );
+    setSelectedEmployee((current) =>
+      current?.id === compensation.id
+        ? { ...current, ...compensation }
+        : current,
+    );
+    setNotice("Employee earnings settings updated.");
   };
 
   return (
@@ -800,10 +824,11 @@ export default function EmployeeRecords() {
                 </p>
               )}
               {profileTab === "earnings" && (
-                <p className="rounded-xl border p-4 text-slate-600">
-                  Employee payroll and approved monthly earnings are available
-                  from Employee Payroll.
-                </p>
+                <EmployeeEarningsEditor
+                  key={selectedEmployee.id}
+                  employee={selectedEmployee}
+                  onSaved={updateProfileCompensation}
+                />
               )}
               {profileTab === "payslips" && (
                 <p className="rounded-xl border p-4 text-slate-600">

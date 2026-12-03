@@ -148,8 +148,8 @@ function EmployeeProfileContent() {
                 <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
                   <p className="font-semibold text-rose-900">Danger zone</p>
                   <p className="mt-1 text-sm text-rose-800">
-                    Permanently delete this employee record and linked employee
-                    attendance, leave, and payroll-line data.
+                    Archive this employee. All attendance, leave, and payroll
+                    history will remain available.
                   </p>
                   <Button
                     className="mt-3"
@@ -158,7 +158,7 @@ function EmployeeProfileContent() {
                     leftIcon={<Trash2 className="h-4 w-4" />}
                     onClick={() => setShowDeleteConfirmation(true)}
                   >
-                    Delete employee
+                    Archive employee
                   </Button>
                 </div>
               </div>
@@ -192,9 +192,10 @@ function EmployeeProfileContent() {
         {employee && (
           <DeleteConfirmModal
             isOpen={showDeleteConfirmation}
-            title="Delete employee record"
+            title="Archive employee record"
             recordName={`${employee.firstName} ${employee.lastName} (${employee.employeeCode})`}
             recordType="employee"
+            confirmLabel="Archive employee"
             isDeleting={deleting}
             onConfirm={() => void deleteEmployee()}
             onClose={() => setShowDeleteConfirmation(false)}

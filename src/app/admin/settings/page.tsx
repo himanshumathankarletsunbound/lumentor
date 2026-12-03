@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, Save, Mail } from 'lucide-react';
+import { Building2, Save, Mail, Archive, Trash2 } from 'lucide-react';
 import { AppShell } from '../../../components/layout/AppShell';
 import { Card, CardContent, CardFooter, CardHeader } from '../../../components/ui/Card';
 import { Button } from '../../../components/ui/Button';
@@ -19,6 +19,8 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [archivedCount, setArchivedCount] = useState(0);
+  const [purgingArchived, setPurgingArchived] = useState(false);
 
   const loadOrganization = useCallback(async () => {
     try {
@@ -32,10 +34,33 @@ export default function SettingsPage() {
       if (data.orgSettings?.currency) {
         setSystemCurrency(data.orgSettings.currency);
       }
+      const archiveResponse = await fetch('/api/settings/employee-archive');
+      const archiveData = await archiveResponse.json().catch(() => ({}));
+      if (archiveResponse.ok && archiveData.success) {
+        setArchivedCount(Number(archiveData.archivedCount || 0));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load organization settings.');
     }
   }, []);
+
+  const purgeArchivedEmployees = async () => {
+    if (!archivedCount) return;
+    if (!window.confirm(`Permanently delete all ${archivedCount} archived employee record(s) and their historical employee data? This cannot be undone.`)) return;
+    setPurgingArchived(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/settings/employee-archive', { method: 'DELETE' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) throw new Error(data.error || 'Unable to delete archived employees.');
+      setArchivedCount(0);
+      setSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete archived employees.');
+    } finally {
+      setPurgingArchived(false);
+    }
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadOrganization(), 0);
@@ -95,6 +120,7 @@ export default function SettingsPage() {
         </div>
 
         {activeTab === 'general' ? (
+          <div className="space-y-6">
           <Card>
             <CardHeader title="Organization Profile" subtitle="General billing, timezone, and cycle information" />
             <CardContent className="space-y-4 text-xs">
@@ -137,6 +163,22 @@ export default function SettingsPage() {
               </Button>
             </CardFooter>
           </Card>
+          <Card>
+            <CardHeader title="Employee archive" subtitle="Archived employee records are retained until an administrator permanently removes them." />
+            <CardContent className="flex flex-col gap-4 text-xs sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <Archive className="mt-0.5 h-5 w-5 text-slate-500" />
+                <div>
+                  <p className="font-semibold text-slate-900">{archivedCount} archived employee{archivedCount === 1 ? '' : 's'}</p>
+                  <p className="mt-1 text-slate-500">Archiving preserves attendance, leave, payroll, and audit history.</p>
+                </div>
+              </div>
+              <Button variant="danger" size="sm" disabled={!archivedCount} isLoading={purgingArchived} onClick={() => void purgeArchivedEmployees()} leftIcon={<Trash2 className="h-4 w-4" />}>
+                Delete archived employees
+              </Button>
+            </CardContent>
+          </Card>
+          </div>
         ) : (
           <GoogleWorkspaceEmailSettings />
         )}

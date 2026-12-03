@@ -234,8 +234,16 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   await ensureServerPersistence();
-  const denied = await authorizationErrorAsync(req, "employee_records", "delete");
+  const scope = req.nextUrl.searchParams.get("scope") || "employee";
+  const denied = await authorizationErrorAsync(req, "employee_records", "edit");
   if (denied) return denied;
+
+  if (scope !== "employee") {
+    return NextResponse.json(
+      { success: false, error: "Use System Settings to permanently remove archived employees." },
+      { status: 400 },
+    );
+  }
 
   const id = String(req.nextUrl.searchParams.get("id") || "").trim();
   if (!id) {
@@ -251,15 +259,18 @@ export async function DELETE(req: NextRequest) {
 
   const actor = await getSessionUserAsync(req);
   await prisma.$transaction(async (transaction) => {
-    await transaction.employee.delete({ where: { id } });
+    await transaction.employee.update({
+      where: { id },
+      data: { status: "INACTIVE" },
+    });
     if (actor) {
       await transaction.auditEvent.create({
         data: {
           userId: actor.id,
-          action: "EMPLOYEE_DELETED",
+          action: "EMPLOYEE_ARCHIVED",
           entityType: "Employee",
           entityId: id,
-          details: `Deleted employee ${existing.firstName} ${existing.lastName} (${existing.employeeCode}). Linked attendance, leave, and employee payroll-line records were removed by database cascade; any linked platform user was retained without an employee link.`,
+          details: `Archived employee ${existing.firstName} ${existing.lastName} (${existing.employeeCode}). Historical attendance, leave, and employee payroll-line records were retained; any linked platform user was retained.`,
           branchId: existing.branchId,
         },
       });
@@ -267,6 +278,6 @@ export async function DELETE(req: NextRequest) {
   });
   return NextResponse.json({
     success: true,
-    message: `Employee ${existing.firstName} ${existing.lastName} was deleted.`,
+    message: `Employee ${existing.firstName} ${existing.lastName} was archived. Historical records were retained.`,
   });
 }

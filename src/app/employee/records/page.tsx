@@ -853,8 +853,8 @@ export default function EmployeeRecords() {
                   <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
                     <p className="font-semibold text-rose-900">Danger zone</p>
                     <p className="mt-1 text-rose-800">
-                      Permanently delete this employee record and its linked
-                      attendance, leave, and payroll-line data.
+                      Archive this employee. All attendance, leave, and payroll
+                      history will remain available.
                     </p>
                     <Button
                       className="mt-3"
@@ -863,7 +863,7 @@ export default function EmployeeRecords() {
                       leftIcon={<Trash2 className="h-3.5 w-3.5" />}
                       onClick={() => setDeletingEmployee(selectedEmployee)}
                     >
-                      Delete employee
+                      Archive employee
                     </Button>
                   </div>
                 </div>
@@ -933,9 +933,10 @@ export default function EmployeeRecords() {
         {deletingEmployee && (
           <DeleteConfirmModal
             isOpen={Boolean(deletingEmployee)}
-            title="Delete employee record"
+            title="Archive employee record"
             recordName={`${deletingEmployee.firstName} ${deletingEmployee.lastName} (${deletingEmployee.employeeCode})`}
             recordType="employee"
+            confirmLabel="Archive employee"
             isDeleting={isDeleting}
             onConfirm={() => void deleteEmployee()}
             onClose={() => setDeletingEmployee(null)}

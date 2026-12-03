@@ -13,6 +13,7 @@ interface DeleteConfirmModalProps {
   isDeleting?: boolean;
   onConfirm: () => void | Promise<void>;
   onClose: () => void;
+  confirmLabel?: string;
 }
 
 export function DeleteConfirmModal({
@@ -23,6 +24,7 @@ export function DeleteConfirmModal({
   isDeleting = false,
   onConfirm,
   onClose,
+  confirmLabel,
 }: DeleteConfirmModalProps) {
   return (
     <Modal
@@ -40,7 +42,7 @@ export function DeleteConfirmModal({
             isLoading={isDeleting}
             onClick={onConfirm}
           >
-            Delete {recordType}
+            {confirmLabel || `Delete ${recordType}`}
           </Button>
         </div>
       }

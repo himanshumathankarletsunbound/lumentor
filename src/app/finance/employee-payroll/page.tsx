@@ -131,6 +131,7 @@ export default function EmployeePayrollPage() {
   } | null>(null);
   const [attendanceEmployee, setAttendanceEmployee] = useState<PayrollLine | null>(null);
   const [attendanceDays, setAttendanceDays] = useState<Record<string, string>>({});
+  const [attendanceOriginalDays, setAttendanceOriginalDays] = useState<Record<string, string>>({});
   const [attendanceLoading, setAttendanceLoading] = useState(false);
 
   const loadHistory = async () => {
@@ -213,6 +214,24 @@ export default function EmployeePayrollPage() {
     });
   };
 
+  const attendancePreview = (line: PayrollLine) => {
+    const statuses = Object.values(attendanceDays);
+    const creditedDays = statuses.filter((status) => status === "PRESENT").length +
+      statuses.filter((status) => status === "HALF_DAY").length * 0.5;
+    const input = inputs[line.employeeId] || emptyInput();
+    return calculateEmployeePayrollLine({
+      fixedSalary: line.fixedSalary,
+      variableAmount: Math.max(0, Number(input.variableAmount || 0)),
+      variablePercent: Math.min(999.99, Math.max(0, Number(input.variablePercent || 0))),
+      additionalDeduction: 0,
+      bonusAmount: Math.max(0, Number(input.bonusAmount || 0)),
+      daysWorked: creditedDays,
+      totalWorkingDays: line.totalWorkingDays,
+      tdsEnabled: line.employee.tdsEnabled,
+      tdsPercent: Number(line.employee.tdsPercent || 0),
+    });
+  };
+
   const openAttendanceCalendar = async (line: PayrollLine) => {
     setAttendanceEmployee(line);
     setAttendanceLoading(true);
@@ -224,14 +243,14 @@ export default function EmployeePayrollPage() {
       if (!response.ok || !payload.success) {
         throw new Error(payload.error || "Unable to load attendance.");
       }
-      setAttendanceDays(
-        Object.fromEntries(
+      const days = Object.fromEntries(
           (payload.attendance || []).map((item: { date: string; status: string }) => [
             item.date.slice(0, 10),
             item.status,
           ]),
-        ),
-      );
+        );
+      setAttendanceDays(days);
+      setAttendanceOriginalDays(days);
     } catch (error) {
       setNotice({
         type: "error",
@@ -243,18 +262,47 @@ export default function EmployeePayrollPage() {
     }
   };
 
-  const updateAttendanceStatus = async (date: string, status: string) => {
-    if (!attendanceEmployee) return;
-    const response = await fetch("/api/employee-attendance", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ employeeId: attendanceEmployee.employeeId, date, status }),
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok || !payload.success) {
-      throw new Error(payload.error || "Unable to update attendance.");
-    }
+  const updateAttendanceStatus = (date: string, status: string) => {
     setAttendanceDays((current) => ({ ...current, [date]: status }));
+  };
+
+  const persistAttendanceReview = async () => {
+    if (!attendanceEmployee) return;
+    const dates = Object.entries(attendanceDays).filter(
+      ([date, status]) => attendanceOriginalDays[date] !== status,
+    );
+    for (const [date, status] of dates) {
+      const response = await fetch("/api/employee-attendance", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ employeeId: attendanceEmployee.employeeId, date, status }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || "Unable to save attendance.");
+      }
+    }
+    setAttendanceOriginalDays(attendanceDays);
+  };
+
+  const recalculateAttendanceReview = async () => {
+    try {
+      await persistAttendanceReview();
+      await calculate();
+      setNotice({ type: "success", message: "Employee attendance and payroll recalculated." });
+    } catch (error) {
+      setNotice({ type: "error", message: error instanceof Error ? error.message : "Unable to recalculate payroll." });
+    }
+  };
+
+  const saveAttendanceReview = async () => {
+    try {
+      await persistAttendanceReview();
+      setAttendanceEmployee(null);
+      setNotice({ type: "success", message: "Employee attendance changes saved." });
+    } catch (error) {
+      setNotice({ type: "error", message: error instanceof Error ? error.message : "Unable to save attendance." });
+    }
   };
 
   const previewTotal = batch
@@ -994,34 +1042,81 @@ export default function EmployeePayrollPage() {
         </Modal>
         <Modal
           isOpen={Boolean(attendanceEmployee)}
-          onClose={() => setAttendanceEmployee(null)}
+          onClose={() => {
+            setAttendanceDays(attendanceOriginalDays);
+            setAttendanceEmployee(null);
+          }}
           maxWidth="4xl"
-          title={attendanceEmployee ? `${attendanceEmployee.employee.firstName} ${attendanceEmployee.employee.lastName} attendance` : "Attendance"}
-          subtitle={`${monthLabel(month)} · Present, absent, or half day`}
+          title={attendanceEmployee ? `${attendanceEmployee.employee.firstName} ${attendanceEmployee.employee.lastName} — payroll review` : "Payroll review"}
+          subtitle={`${monthLabel(month)} · live review before the employee payroll is saved`}
+          footer={
+            <div className="flex w-full items-center justify-between gap-3">
+              <p className="text-sm font-semibold text-slate-900">
+                Total payable: {attendanceEmployee ? formatCurrency(attendancePreview(attendanceEmployee).totalPayable, "INR") : "—"}
+              </p>
+              <div className="flex gap-2">
+                <Button variant="outline" isLoading={loading} onClick={() => void recalculateAttendanceReview()}>Recalculate</Button>
+                <Button variant="danger" onClick={() => { setAttendanceDays(attendanceOriginalDays); setAttendanceEmployee(null); }}>Discard</Button>
+                <Button variant="primary" isLoading={attendanceLoading} onClick={() => void saveAttendanceReview()}>Save</Button>
+              </div>
+            </div>
+          }
         >
           {attendanceLoading ? (
             <p className="p-4 text-sm text-slate-500">Loading attendance…</p>
           ) : attendanceEmployee ? (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-              {Array.from({ length: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate() }, (_, index) => {
-                const day = index + 1;
-                const date = `${month}-${String(day).padStart(2, "0")}`;
-                const status = attendanceDays[date] || "ABSENT";
-                return (
-                  <div key={date} className="rounded-lg border border-slate-200 bg-white p-2">
-                    <p className="text-xs font-semibold text-slate-700">{day}</p>
-                    <select
-                      className="mt-2 w-full rounded border border-slate-300 p-1 text-xs"
-                      value={status}
-                      onChange={(event) => void updateAttendanceStatus(date, event.target.value).catch((error: unknown) => setNotice({ type: "error", message: error instanceof Error ? error.message : "Unable to update attendance." }))}
-                    >
-                      <option value="PRESENT">Present</option>
-                      <option value="ABSENT">Absent</option>
-                      <option value="HALF_DAY">Half day</option>
-                    </select>
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-4">
+                {[
+                  ["Working days", Object.values(attendanceDays).filter((status) => status === "PRESENT").length + Object.values(attendanceDays).filter((status) => status === "HALF_DAY").length * 0.5, "Attendance credited"],
+                  ["Half days", Object.values(attendanceDays).filter((status) => status === "HALF_DAY").length, "Paid at 50%"],
+                  ["Leave / absent", Object.values(attendanceDays).filter((status) => status === "ABSENT").length, "Attendance needs review"],
+                  ["Total payable", formatCurrency(attendancePreview(attendanceEmployee).totalPayable, "INR"), "After bonus and TDS"],
+                ].map(([label, value, caption]) => (
+                  <div key={label} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <p className="text-xs text-slate-500">{label}</p>
+                    <p className="mt-1 text-xl font-bold text-slate-900">{value}</p>
+                    <p className="text-xs text-slate-500">{caption}</p>
                   </div>
-                );
-              })}
+                ))}
+              </div>
+              <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)]">
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                      <tr><th className="px-4 py-3">Date</th><th className="px-4 py-3">Attendance</th><th className="px-4 py-3">Credit</th><th className="px-4 py-3">Action</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {Array.from({ length: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate() }, (_, index) => {
+                        const day = index + 1;
+                        const date = `${month}-${String(day).padStart(2, "0")}`;
+                        const status = attendanceDays[date] || "UNMARKED";
+                        return <tr key={date}>
+                          <td className="px-4 py-3 font-medium text-slate-700">{new Date(`${date}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}</td>
+                          <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${status === "PRESENT" ? "bg-emerald-50 text-emerald-700" : status === "HALF_DAY" ? "bg-amber-50 text-amber-700" : status === "ABSENT" ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}`}>{status === "HALF_DAY" ? "Half day" : status === "PRESENT" ? "Present" : status === "ABSENT" ? "Absent" : "Unmarked"}</span></td>
+                          <td className="px-4 py-3">{status === "PRESENT" ? "1 day" : status === "HALF_DAY" ? "0.5 day" : "0 days"}</td>
+                          <td className="px-4 py-3"><select className="rounded border border-slate-300 p-1.5" value={status} onChange={(event) => updateAttendanceStatus(date, event.target.value)}><option value="UNMARKED">Unmarked</option><option value="PRESENT">Present</option><option value="ABSENT">Absent</option><option value="HALF_DAY">Half day</option></select></td>
+                        </tr>;
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="space-y-4">
+                  <Card>
+                    <CardHeader title="Employee bonus" subtitle="Employee-only earning" />
+                    <CardContent>
+                      <label className="block text-xs font-semibold text-slate-700">Bonus amount
+                        <input type="number" min="0" step="0.01" className="mt-1.5 w-full rounded border border-slate-300 p-2" value={(inputs[attendanceEmployee.employeeId] || emptyInput()).bonusAmount} onChange={(event) => updateInput(attendanceEmployee.employeeId, "bonusAmount", event.target.value)} />
+                      </label>
+                      <p className="mt-2 text-xs text-slate-500">This bonus is added to the employee payroll calculation only.</p>
+                    </CardContent>
+                  </Card>
+                  <Card>
+                    <CardHeader title="Payroll details" />
+                    <CardContent className="space-y-2 text-xs"><p>Fixed salary: <strong>{formatCurrency(attendanceEmployee.fixedSalary, "INR")}</strong></p><p>Variable earned: <strong>{formatCurrency(attendancePreview(attendanceEmployee).variablePay, "INR")}</strong></p><p>TDS: <strong>{attendanceEmployee.employee.tdsEnabled ? `${attendanceEmployee.employee.tdsPercent || 0}%` : "Not applicable"}</strong></p></CardContent>
+                  </Card>
+                </div>
+              </div>
             </div>
           ) : null}
         </Modal>

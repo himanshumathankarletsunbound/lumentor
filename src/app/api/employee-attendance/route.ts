@@ -45,16 +45,21 @@ export async function PATCH(req: NextRequest) {
   if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) {
     return NextResponse.json({ success: false, error: "Employee ID and date are required." }, { status: 400 });
   }
-  if (!["PRESENT", "ABSENT", "HALF_DAY"].includes(status)) {
-    return NextResponse.json({ success: false, error: "Attendance must be Present, Absent, or Half day." }, { status: 400 });
+  if (!["PRESENT", "ABSENT", "HALF_DAY", "UNMARKED"].includes(status)) {
+    return NextResponse.json({ success: false, error: "Attendance must be Present, Absent, Half day, or Unmarked." }, { status: 400 });
   }
   const date = new Date(`${dateValue}T00:00:00.000Z`);
   const item = await prisma.$transaction(async (transaction) => {
-    const updated = await transaction.employeeAttendance.upsert({
-      where: { employeeId_date: { employeeId, date } },
-      update: { status },
-      create: { employeeId, date, status },
-    });
+    const updated = status === "UNMARKED"
+      ? null
+      : await transaction.employeeAttendance.upsert({
+          where: { employeeId_date: { employeeId, date } },
+          update: { status },
+          create: { employeeId, date, status },
+        });
+    if (status === "UNMARKED") {
+      await transaction.employeeAttendance.deleteMany({ where: { employeeId, date } });
+    }
     const month = dateValue.slice(0, 7);
     const range = monthRange(month);
     const records = await transaction.employeeAttendance.findMany({
@@ -85,7 +90,7 @@ export async function PATCH(req: NextRequest) {
           userId: actor.id,
           action: "EMPLOYEE_ATTENDANCE_UPDATED",
           entityType: "EmployeeAttendance",
-          entityId: updated.id,
+          entityId: updated?.id || `${employeeId}:${dateValue}`,
           details: `Updated employee attendance for ${dateValue} to ${status}.`,
         },
       });

@@ -1,8 +1,23 @@
 "use client";
-import { useState } from "react";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  Calculator,
+  CheckCircle2,
+  ClipboardCheck,
+  Eye,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Send,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { AppShell } from "../../../components/layout/AppShell";
+import { Badge } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
 import { Card, CardContent, CardHeader } from "../../../components/ui/Card";
+import { Modal } from "../../../components/ui/Modal";
 import {
   Table,
   TableBody,
@@ -11,182 +26,895 @@ import {
   TableHeader,
   TableRow,
 } from "../../../components/ui/Table";
-type L = {
+import { formatCurrency } from "../../../lib/utils/formatters";
+
+type PayrollInput = {
+  variablePercent: string;
+  variableAmount: string;
+  additionalPayment: string;
+};
+
+type PayrollLine = {
+  id?: string;
   employeeId: string;
   employee: {
     employeeCode: string;
     firstName: string;
     lastName: string;
     tdsEnabled: boolean;
-    tdsPercent?: number;
+    tdsPercent: number | null;
+    user?: { mentorId: string | null } | null;
   };
   daysWorked: number;
   totalWorkingDays: number;
   leaveDays: number;
   fixedSalary: number;
+  variablePercent: number;
+  variableAmount: number;
+  additionalPayment: number;
+  variablePay: number;
+  tdsPercent: number | null;
   tdsAmount: number;
   totalPayable: number;
   mentorPayout?: number;
 };
-export default function P() {
+
+type PayrollBatch = {
+  id: string;
+  payrollId: string;
+  month: string;
+  status: string;
+  employeeCount?: number;
+  totalAmount?: number;
+  mentorPayoutTotal?: number;
+  submittedAt?: string | null;
+  approvedAt?: string | null;
+  reviewNote?: string | null;
+  reviewedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  lines: PayrollLine[];
+};
+
+type WorkArea = "payroll" | "saved" | "approval";
+
+const emptyInput = (): PayrollInput => ({
+  variablePercent: "0",
+  variableAmount: "0",
+  additionalPayment: "0",
+});
+
+function monthLabel(month: string): string {
+  if (!/^\d{4}-\d{2}$/.test(month)) return month;
+  const [year, monthNumber] = month.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-IN", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, monthNumber - 1, 1)));
+}
+
+function statusBadge(status: string) {
+  const variant =
+    status === "APPROVED" || status === "LOCKED" || status === "PAID"
+      ? "success"
+      : status === "SUBMITTED"
+        ? "warning"
+        : status === "DRAFT"
+          ? "info"
+          : "neutral";
+  return (
+    <Badge variant={variant} size="sm" dot>
+      {status.replaceAll("_", " ")}
+    </Badge>
+  );
+}
+
+export default function EmployeePayrollPage() {
+  const [activeArea, setActiveArea] = useState<WorkArea>("payroll");
   const [month, setMonth] = useState("");
-  const [b, setB] = useState<{ lines: L[]; status?: string } | null>(null);
+  const [batch, setBatch] = useState<PayrollBatch | null>(null);
   const [isPreview, setIsPreview] = useState(false);
-  const [c, setC] = useState<Record<string, { variablePercent: string }>>({});
-  const load = async (persist = false, submit = false) => {
-    const r = await fetch("/api/employee-payroll", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ month, lines: c, persist, submit }),
-    });
-    const result = await r.json();
-    if (!r.ok) return;
-    setB(result);
-    setIsPreview(!persist);
+  const [inputs, setInputs] = useState<Record<string, PayrollInput>>({});
+  const [history, setHistory] = useState<PayrollBatch[]>([]);
+  const [selectedBatch, setSelectedBatch] = useState<PayrollBatch | null>(null);
+  const [reviewNote, setReviewNote] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const [notice, setNotice] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const loadHistory = async () => {
+    const response = await fetch("/api/employee-payroll");
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error || "Unable to load employee payrolls.");
+    }
+    setHistory(payload.batches || []);
   };
-  const preview = (x: L) => {
-    const variable = Number(c[x.employeeId]?.variablePercent || 0);
-    const before = Math.round(
-      (x.daysWorked / x.totalWorkingDays) * x.fixedSalary -
-        (x.fixedSalary * variable) / 100,
+
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () =>
+        void loadHistory().catch((error: unknown) =>
+          setNotice({
+            type: "error",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Unable to load employee payrolls.",
+          }),
+        ),
+      0,
     );
-    const tds = x.employee.tdsEnabled
-      ? Math.round((before * Number(x.employee.tdsPercent || 0)) / 100)
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const savedBatches = useMemo(
+    () => history.filter((item) => item.status === "DRAFT"),
+    [history],
+  );
+  const approvalBatches = useMemo(
+    () =>
+      history.filter((item) =>
+        ["SUBMITTED", "APPROVED", "LOCKED", "PAID"].includes(item.status),
+      ),
+    [history],
+  );
+  const pendingApprovals = approvalBatches.filter(
+    (item) => item.status === "SUBMITTED",
+  ).length;
+
+  const updateInput = (
+    employeeId: string,
+    field: keyof PayrollInput,
+    value: string,
+  ) => {
+    setInputs((current) => ({
+      ...current,
+      [employeeId]: {
+        ...(current[employeeId] || emptyInput()),
+        [field]: value,
+      },
+    }));
+  };
+
+  const linePreview = (line: PayrollLine) => {
+    const input = inputs[line.employeeId] || {
+      variablePercent: String(line.variablePercent || 0),
+      variableAmount: String(line.variableAmount || 0),
+      additionalPayment: String(line.additionalPayment || 0),
+    };
+    const variablePercent = Math.min(
+      100,
+      Math.max(0, Number(input.variablePercent || 0)),
+    );
+    const variableAmount = Math.max(0, Number(input.variableAmount || 0));
+    const additionalPayment = Math.max(
+      0,
+      Number(input.additionalPayment || 0),
+    );
+    const variablePay = Math.round(
+      (line.fixedSalary * variablePercent) / 100 + variableAmount,
+    );
+    const beforeTds = Math.max(
+      0,
+      Math.round(
+        (line.daysWorked / line.totalWorkingDays) * line.fixedSalary -
+          variablePay -
+          additionalPayment,
+      ),
+    );
+    const tdsAmount = line.employee.tdsEnabled
+      ? Math.round(
+          (beforeTds * Number(line.employee.tdsPercent || 0)) / 100,
+        )
       : 0;
-    return { tds, payable: before - tds };
+    return {
+      variablePay,
+      tdsAmount,
+      totalPayable: Math.max(0, beforeTds - tdsAmount),
+    };
   };
-  const approveEmploymentSalary = async () => {
-    const response = await fetch("/api/employee-payroll", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ month }),
-    });
-    const payload = await response.json();
-    if (response.ok)
-      setB((current) =>
-        current ? { ...current, status: payload.batch.status } : current,
+
+  const previewTotal = batch
+    ? batch.lines.reduce(
+        (sum, line) => sum + linePreview(line).totalPayable,
+        0,
+      )
+    : 0;
+
+  const calculate = async (persist = false, submit = false) => {
+    if (!month) return;
+    setLoading(true);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/employee-payroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ month, lines: inputs, persist, submit }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(payload.error || "Unable to calculate employee payroll.");
+      }
+      setBatch(payload);
+      setIsPreview(!persist);
+      setInputs(
+        Object.fromEntries(
+          (payload.lines || []).map((line: PayrollLine) => [
+            line.employeeId,
+            {
+              variablePercent: String(line.variablePercent || 0),
+              variableAmount: String(line.variableAmount || 0),
+              additionalPayment: String(line.additionalPayment || 0),
+            },
+          ]),
+        ),
       );
+      if (persist) {
+        await loadHistory();
+        setNotice({
+          type: "success",
+          message: submit
+            ? "Employee payroll sent for approval."
+            : "Employee payroll draft saved.",
+        });
+        if (submit) setActiveArea("approval");
+      }
+    } catch (error) {
+      setNotice({
+        type: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to calculate employee payroll.",
+      });
+    } finally {
+      setLoading(false);
+    }
   };
+
+  const openDraft = (saved: PayrollBatch) => {
+    setMonth(saved.month);
+    setBatch(saved);
+    setIsPreview(false);
+    setInputs(
+      Object.fromEntries(
+        saved.lines.map((line) => [
+          line.employeeId,
+          {
+            variablePercent: String(line.variablePercent || 0),
+            variableAmount: String(line.variableAmount || 0),
+            additionalPayment: String(line.additionalPayment || 0),
+          },
+        ]),
+      ),
+    );
+    setActiveArea("payroll");
+  };
+
+  const openReview = (item: PayrollBatch) => {
+    setSelectedBatch(item);
+    setReviewNote(item.reviewNote || "");
+  };
+
+  const review = async (action: "APPROVE" | "SEND_BACK") => {
+    if (!selectedBatch) return;
+    setReviewing(true);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/employee-payroll", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: selectedBatch.id,
+          action,
+          note: reviewNote,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || "Unable to review employee payroll.");
+      }
+      await loadHistory();
+      setSelectedBatch(null);
+      setReviewNote("");
+      setNotice({
+        type: "success",
+        message:
+          action === "APPROVE"
+            ? "Employee payroll approved and published."
+            : "Employee payroll sent back to Review & Saved Payroll.",
+      });
+      if (action === "SEND_BACK") setActiveArea("saved");
+    } catch (error) {
+      setNotice({
+        type: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to review employee payroll.",
+      });
+    } finally {
+      setReviewing(false);
+    }
+  };
+
+  const areas: Array<{
+    id: WorkArea;
+    title: string;
+    description: string;
+    count: string;
+    icon: typeof Calculator;
+  }> = [
+    {
+      id: "payroll",
+      title: "Payroll",
+      description: "Calculate employee salary for a month.",
+      count: batch ? formatCurrency(previewTotal, "INR") : "Start payroll",
+      icon: Calculator,
+    },
+    {
+      id: "saved",
+      title: "Review & Saved Payroll",
+      description: "Open drafts and returned payrolls.",
+      count: `${savedBatches.length} saved`,
+      icon: ClipboardCheck,
+    },
+    {
+      id: "approval",
+      title: "Approval",
+      description: "Review submitted and approved payrolls.",
+      count: `${pendingApprovals} awaiting approval`,
+      icon: ShieldCheck,
+    },
+  ];
+
   return (
     <AppShell>
       <div className="space-y-5">
-        <h1 className="text-2xl font-bold">Employee Payroll</h1>
-        <Card>
-          <CardHeader
-            title="1. Select month"
-            subtitle="Uses imported attendance and fixed payout. Mentor teaching payout is shown separately and is never included in fixed salary."
-          />
-          <CardContent className="flex gap-3">
-            <input
-              className="border rounded p-2"
-              type="month"
-              value={month}
-              onChange={(e) => { setMonth(e.target.value); setB(null); setIsPreview(false); }}
-            />
-            <Button disabled={!month} onClick={() => void load()}>
-              Fetch attendance
-            </Button>
-          </CardContent>
-        </Card>
-        {b && (
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            Employee Payroll
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Calculate, save, review, and approve monthly employee salary.
+          </p>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-3">
+          {areas.map((area) => {
+            const Icon = area.icon;
+            const active = activeArea === area.id;
+            return (
+              <button
+                key={area.id}
+                type="button"
+                onClick={() => setActiveArea(area.id)}
+                className={`rounded-xl border p-5 text-left shadow-xs transition ${
+                  active
+                    ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-100"
+                    : "border-slate-200 bg-white hover:border-indigo-300 hover:shadow-md"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <span
+                    className={`rounded-lg p-2 ${active ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600"}`}
+                  >
+                    <Icon className="h-5 w-5" />
+                  </span>
+                  {area.id === "approval" && pendingApprovals > 0 && (
+                    <Badge variant="warning" size="sm">
+                      {pendingApprovals} pending
+                    </Badge>
+                  )}
+                </div>
+                <h2 className="mt-4 font-semibold text-slate-900">
+                  {area.title}
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {area.description}
+                </p>
+                <p className="mt-3 text-sm font-semibold text-indigo-700">
+                  {area.count}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        {notice && (
+          <div
+            className={`flex items-center justify-between rounded-xl border px-4 py-3 text-sm ${
+              notice.type === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-red-200 bg-red-50 text-red-700"
+            }`}
+          >
+            <span>{notice.message}</span>
+            <button type="button" onClick={() => setNotice(null)}>
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {activeArea === "payroll" && (
+          <>
+            <Card>
+              <CardHeader
+                title="1. Select payroll month"
+                subtitle="Uses recorded working days, fixed salary, variable deductions, and employee TDS settings. Mentor teaching payout is displayed separately."
+              />
+              <CardContent className="flex flex-wrap items-end gap-3">
+                <label className="text-sm font-semibold text-slate-700">
+                  Month
+                  <input
+                    className="mt-1 block rounded-lg border border-slate-300 p-2 font-normal"
+                    type="month"
+                    value={month}
+                    onChange={(event) => {
+                      setMonth(event.target.value);
+                      setBatch(null);
+                      setIsPreview(false);
+                      setInputs({});
+                    }}
+                  />
+                </label>
+                <Button
+                  disabled={!month}
+                  isLoading={loading}
+                  leftIcon={<Calculator className="h-4 w-4" />}
+                  onClick={() => void calculate()}
+                >
+                  Calculate payroll
+                </Button>
+              </CardContent>
+            </Card>
+
+            {batch && (
+              <Card>
+                <CardHeader
+                  title="2. Attendance and payroll adjustments"
+                  subtitle={`${batch.payrollId || "Payroll preview"} · ${monthLabel(month)} · ${isPreview ? "Preview—not saved" : batch.status}`}
+                />
+                <CardContent className="space-y-4">
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Employee ID</TableHead>
+                          <TableHead>Name</TableHead>
+                          <TableHead>Working days</TableHead>
+                          <TableHead>Leaves</TableHead>
+                          <TableHead>Fixed salary</TableHead>
+                          <TableHead>Variable %</TableHead>
+                          <TableHead>Variable amount</TableHead>
+                          <TableHead>Additional deduction</TableHead>
+                          <TableHead>TDS</TableHead>
+                          <TableHead>Employment salary</TableHead>
+                          <TableHead>Approved mentor payout</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {batch.lines.map((line) => {
+                          const preview = linePreview(line);
+                          const input = inputs[line.employeeId] || emptyInput();
+                          return (
+                            <TableRow key={line.employeeId}>
+                              <TableCell className="font-mono text-xs">
+                                {line.employee.employeeCode}
+                              </TableCell>
+                              <TableCell className="font-medium">
+                                {line.employee.firstName} {line.employee.lastName}
+                              </TableCell>
+                              <TableCell>
+                                {line.daysWorked}/{line.totalWorkingDays}
+                              </TableCell>
+                              <TableCell>{line.leaveDays}</TableCell>
+                              <TableCell>
+                                {formatCurrency(line.fixedSalary, "INR")}
+                              </TableCell>
+                              <TableCell>
+                                <input
+                                  aria-label={`Variable percentage for ${line.employee.firstName}`}
+                                  className="w-20 rounded border border-slate-300 p-1.5 text-right"
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  value={input.variablePercent}
+                                  onChange={(event) =>
+                                    updateInput(
+                                      line.employeeId,
+                                      "variablePercent",
+                                      event.target.value,
+                                    )
+                                  }
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <input
+                                  aria-label={`Variable amount for ${line.employee.firstName}`}
+                                  className="w-24 rounded border border-slate-300 p-1.5 text-right"
+                                  type="number"
+                                  min="0"
+                                  value={input.variableAmount}
+                                  onChange={(event) =>
+                                    updateInput(
+                                      line.employeeId,
+                                      "variableAmount",
+                                      event.target.value,
+                                    )
+                                  }
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <input
+                                  aria-label={`Additional deduction for ${line.employee.firstName}`}
+                                  className="w-24 rounded border border-slate-300 p-1.5 text-right"
+                                  type="number"
+                                  min="0"
+                                  value={input.additionalPayment}
+                                  onChange={(event) =>
+                                    updateInput(
+                                      line.employeeId,
+                                      "additionalPayment",
+                                      event.target.value,
+                                    )
+                                  }
+                                />
+                              </TableCell>
+                              <TableCell>
+                                {line.employee.tdsEnabled
+                                  ? `${line.employee.tdsPercent || 0}% · ${formatCurrency(preview.tdsAmount, "INR")}`
+                                  : "Not applicable"}
+                              </TableCell>
+                              <TableCell className="font-semibold text-emerald-700">
+                                {formatCurrency(preview.totalPayable, "INR")}
+                              </TableCell>
+                              <TableCell>
+                                {line.mentorPayout
+                                  ? formatCurrency(line.mentorPayout, "INR")
+                                  : "—"}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+                    <div>
+                      <p className="text-xs text-slate-500">
+                        Employment payroll total
+                      </p>
+                      <p className="text-xl font-bold text-slate-900">
+                        {formatCurrency(previewTotal, "INR")}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        isLoading={loading}
+                        leftIcon={<RefreshCw className="h-4 w-4" />}
+                        onClick={() => void calculate()}
+                      >
+                        Recalculate
+                      </Button>
+                      {isPreview ? (
+                        <Button
+                          isLoading={loading}
+                          leftIcon={<Save className="h-4 w-4" />}
+                          onClick={() => void calculate(true)}
+                        >
+                          Save draft
+                        </Button>
+                      ) : batch.status === "DRAFT" ? (
+                        <Button
+                          isLoading={loading}
+                          leftIcon={<Send className="h-4 w-4" />}
+                          onClick={() => void calculate(true, true)}
+                        >
+                          Send for approval
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </>
+        )}
+
+        {activeArea === "saved" && (
           <Card>
             <CardHeader
-              title="2. Attendance and payroll adjustments"
-              subtitle="Variable percentage defaults to 0. Total payable updates instantly as you type. Teaching payout remains a separate approved component."
+              title="Review & Saved Payroll"
+              subtitle="Drafts and payrolls returned for changes remain editable here."
             />
             <CardContent className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Employee ID</TableHead>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Working days</TableHead>
-                    <TableHead>Leaves</TableHead>
-                    <TableHead>Variable %</TableHead>
-                    <TableHead>TDS applicable</TableHead>
-                    <TableHead>TDS amount</TableHead>
-                    <TableHead>Employment salary</TableHead>
-                    <TableHead>Approved mentor payout</TableHead>
+                    <TableHead>Payroll ID</TableHead>
+                    <TableHead>Month</TableHead>
+                    <TableHead>Employees</TableHead>
+                    <TableHead>Total amount</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Review note</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {b.lines.map((x) => {
-                    const p = preview(x);
-                    return (
-                      <TableRow key={x.employeeId}>
-                        <TableCell>{x.employee.employeeCode}</TableCell>
-                        <TableCell>
-                          {x.employee.firstName} {x.employee.lastName}
-                        </TableCell>
-                        <TableCell>
-                          {x.daysWorked}/{x.totalWorkingDays}
-                        </TableCell>
-                        <TableCell>{x.leaveDays}</TableCell>
-                        <TableCell>
-                          <input
-                            className="w-20 border rounded p-1"
-                            type="number"
-                            value={c[x.employeeId]?.variablePercent || "0"}
-                            onChange={(e) =>
-                              setC({
-                                ...c,
-                                [x.employeeId]: {
-                                  variablePercent: e.target.value,
-                                },
-                              })
-                            }
-                          />
-                        </TableCell>
-                        <TableCell>
-                          {x.employee.tdsEnabled
-                            ? `Yes (${x.employee.tdsPercent}%)`
-                            : "No"}
-                        </TableCell>
-                        <TableCell>
-                          {x.employee.tdsEnabled ? `₹${p.tds}` : "—"}
-                        </TableCell>
-                        <TableCell className="font-semibold">
-                          ₹{p.payable}
-                        </TableCell>
-                        <TableCell>
-                          {x.mentorPayout ? `₹${x.mentorPayout}` : "—"}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                  {savedBatches.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell className="font-mono text-xs">
+                        {item.payrollId}
+                      </TableCell>
+                      <TableCell>{monthLabel(item.month)}</TableCell>
+                      <TableCell>{item.employeeCount || item.lines.length}</TableCell>
+                      <TableCell className="font-semibold">
+                        {formatCurrency(item.totalAmount || 0, "INR")}
+                      </TableCell>
+                      <TableCell>{statusBadge(item.status)}</TableCell>
+                      <TableCell className="max-w-xs text-xs text-slate-600">
+                        {item.reviewNote || "—"}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openDraft(item)}
+                        >
+                          Open payroll
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {!savedBatches.length && (
+                    <TableRow>
+                      <TableCell
+                        colSpan={7}
+                        className="py-12 text-center text-sm text-slate-500"
+                      >
+                        No saved or returned employee payrolls.
+                      </TableCell>
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button onClick={() => void load()}>
-                  Recalculate
-                </Button>
-                {isPreview ? (
-                  <Button variant="primary" onClick={() => void load(true)}>
-                    Create draft
-                  </Button>
-                ) : b.status === "DRAFT" ? (
-                  <Button variant="primary" onClick={() => void load(true, true)}>
-                    Save for approval
-                  </Button>
-                ) : null}
-                {b.status === "SUBMITTED" && !isPreview && (
-                  <Button
-                    variant="outline"
-                    onClick={() => void approveEmploymentSalary()}
-                  >
-                    Approve employment salary
-                  </Button>
-                )}
-                {b.status === "APPROVED" && (
-                  <p className="self-center text-sm font-medium text-emerald-700">
-                    Employment salary approved. Mentor payout remains separately
-                    approved.
-                  </p>
-                )}
-              </div>
             </CardContent>
           </Card>
         )}
+
+        {activeArea === "approval" && (
+          <Card>
+            <CardHeader
+              title="Employee payroll approval"
+              subtitle="Submitted payrolls appear here for administrator review. Approved payroll remains visible as history."
+            />
+            <CardContent className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Payroll ID</TableHead>
+                    <TableHead>Month</TableHead>
+                    <TableHead>Total amount</TableHead>
+                    <TableHead>Employees</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Submitted / approved</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {approvalBatches.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell className="font-mono text-xs">
+                        {item.payrollId}
+                      </TableCell>
+                      <TableCell>{monthLabel(item.month)}</TableCell>
+                      <TableCell className="font-semibold">
+                        {formatCurrency(item.totalAmount || 0, "INR")}
+                      </TableCell>
+                      <TableCell>{item.employeeCount || item.lines.length}</TableCell>
+                      <TableCell>{statusBadge(item.status)}</TableCell>
+                      <TableCell className="text-xs text-slate-500">
+                        {item.approvedAt
+                          ? new Date(item.approvedAt).toLocaleString("en-IN")
+                          : item.submittedAt
+                            ? new Date(item.submittedAt).toLocaleString("en-IN")
+                            : "—"}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          leftIcon={<Eye className="h-3.5 w-3.5" />}
+                          onClick={() => openReview(item)}
+                        >
+                          View
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {!approvalBatches.length && (
+                    <TableRow>
+                      <TableCell
+                        colSpan={7}
+                        className="py-12 text-center text-sm text-slate-500"
+                      >
+                        No employee payroll has been sent for approval yet.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        )}
+
+        <Modal
+          isOpen={Boolean(selectedBatch)}
+          onClose={() => !reviewing && setSelectedBatch(null)}
+          maxWidth="4xl"
+          title={
+            selectedBatch
+              ? `${selectedBatch.payrollId} · ${monthLabel(selectedBatch.month)}`
+              : "Employee payroll review"
+          }
+          subtitle="Review every employee line before approving or sending the payroll back for changes."
+        >
+          {selectedBatch && (
+            <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+              <div className="min-w-0 space-y-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-xs text-slate-500">Employment payroll</p>
+                    <p className="mt-1 text-lg font-bold">
+                      {formatCurrency(selectedBatch.totalAmount || 0, "INR")}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-xs text-slate-500">Employees</p>
+                    <p className="mt-1 text-lg font-bold">
+                      {selectedBatch.employeeCount || selectedBatch.lines.length}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-xs text-slate-500">Mentor payout shown</p>
+                    <p className="mt-1 text-lg font-bold">
+                      {formatCurrency(
+                        selectedBatch.mentorPayoutTotal || 0,
+                        "INR",
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Employee ID</TableHead>
+                        <TableHead>Mentor ID</TableHead>
+                        <TableHead>Name</TableHead>
+                        <TableHead>Working days</TableHead>
+                        <TableHead>Leaves</TableHead>
+                        <TableHead>Fixed salary</TableHead>
+                        <TableHead>Variable</TableHead>
+                        <TableHead>TDS</TableHead>
+                        <TableHead>Total payable</TableHead>
+                        <TableHead>Mentor payout</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {selectedBatch.lines.map((line) => (
+                        <TableRow key={line.employeeId}>
+                          <TableCell className="font-mono text-xs">
+                            {line.employee.employeeCode}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            {line.employee.user?.mentorId || "—"}
+                          </TableCell>
+                          <TableCell className="font-medium">
+                            {line.employee.firstName} {line.employee.lastName}
+                          </TableCell>
+                          <TableCell>
+                            {line.daysWorked}/{line.totalWorkingDays}
+                          </TableCell>
+                          <TableCell>{line.leaveDays}</TableCell>
+                          <TableCell>
+                            {formatCurrency(line.fixedSalary, "INR")}
+                          </TableCell>
+                          <TableCell>
+                            {line.variablePercent}% +{" "}
+                            {formatCurrency(line.variableAmount, "INR")}
+                          </TableCell>
+                          <TableCell>
+                            {line.tdsPercent === null
+                              ? "Not applicable"
+                              : `${line.tdsPercent}% · ${formatCurrency(line.tdsAmount, "INR")}`}
+                          </TableCell>
+                          <TableCell className="font-semibold">
+                            {formatCurrency(line.totalPayable, "INR")}
+                          </TableCell>
+                          <TableCell>
+                            {line.mentorPayout
+                              ? formatCurrency(line.mentorPayout, "INR")
+                              : "—"}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+
+              <aside className="h-fit rounded-xl border border-slate-200 bg-slate-50 p-4 lg:sticky lg:top-0">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      Approval decision
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {selectedBatch.payrollId}
+                    </p>
+                  </div>
+                  {statusBadge(selectedBatch.status)}
+                </div>
+                <label className="mt-4 block text-xs font-semibold text-slate-700">
+                  Review note
+                  <textarea
+                    className="mt-1.5 min-h-32 w-full resize-y rounded-lg border border-slate-300 bg-white p-3 text-sm font-normal outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                    value={reviewNote}
+                    disabled={selectedBatch.status !== "SUBMITTED" || reviewing}
+                    onChange={(event) => setReviewNote(event.target.value)}
+                    placeholder="Add approval notes or explain the changes required…"
+                  />
+                </label>
+                {selectedBatch.reviewedAt && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Last reviewed {new Date(selectedBatch.reviewedAt).toLocaleString("en-IN")}
+                  </p>
+                )}
+                <div className="mt-5 space-y-2 border-t border-slate-200 pt-4">
+                  {selectedBatch.status === "SUBMITTED" && (
+                    <>
+                      <Button
+                        className="w-full"
+                        variant="outline"
+                        isLoading={reviewing}
+                        disabled={!reviewNote.trim()}
+                        leftIcon={<RotateCcw className="h-4 w-4" />}
+                        onClick={() => void review("SEND_BACK")}
+                      >
+                        Send back for change
+                      </Button>
+                      <Button
+                        className="w-full"
+                        variant="success"
+                        isLoading={reviewing}
+                        leftIcon={<CheckCircle2 className="h-4 w-4" />}
+                        onClick={() => void review("APPROVE")}
+                      >
+                        Approve payroll
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    className="w-full"
+                    variant="ghost"
+                    disabled={reviewing}
+                    onClick={() => setSelectedBatch(null)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </aside>
+            </div>
+          )}
+        </Modal>
       </div>
     </AppShell>
   );

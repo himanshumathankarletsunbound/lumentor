@@ -348,11 +348,16 @@ model EmployeePayrollBatch {
   month       String                @unique
   status      PayrollBatchStatus    @default(DRAFT)
   submittedAt DateTime?
+  reviewNote  String?
+  reviewedAt  DateTime?
+  reviewedBy  String?
   approvedAt  DateTime?
   approvedBy  String?
   createdAt   DateTime              @default(now())
   updatedAt   DateTime              @updatedAt
   lines       EmployeePayrollLine[]
+
+  @@index([status, updatedAt])
 }
 
 model EmployeePayrollLine {

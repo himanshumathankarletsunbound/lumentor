@@ -4,6 +4,7 @@ import {
   authorizationErrorAsync,
   getSessionUserAsync,
 } from "../../../lib/auth/server";
+import { calculateEmployeePayrollLine } from "../../../lib/payroll/employee-calculation";
 
 const approvedStatuses = ["APPROVED", "LOCKED", "PAID"] as const;
 
@@ -256,11 +257,13 @@ export async function POST(req: NextRequest) {
         input.variablePercent,
         "Variable percentage",
       );
-      if (variablePercent > 100) {
-        throw new Error("Variable percentage cannot exceed 100.");
+      if (variablePercent > 999.99) {
+        throw new Error("Variable percentage cannot exceed 999.99.");
       }
       const variableAmount = nonNegativeNumber(
-        input.variableAmount,
+        Object.prototype.hasOwnProperty.call(input, "variableAmount")
+          ? input.variableAmount
+          : employee.variablePay,
         "Variable amount",
       );
       const additionalPayment = nonNegativeNumber(
@@ -268,19 +271,16 @@ export async function POST(req: NextRequest) {
         "Additional payment",
       );
       const fixedSalary = Number(employee.fixedPay);
-      const variablePay = Math.round(
-        (fixedSalary * variablePercent) / 100 + variableAmount,
-      );
-      const beforeTds = Math.round(
-        (daysWorked / totalWorkingDays) * fixedSalary -
-          variablePay -
-          additionalPayment,
-      );
-      const tdsAmount = employee.tdsEnabled
-        ? Math.round(
-            (Math.max(0, beforeTds) * Number(employee.tdsPercent || 0)) / 100,
-          )
-        : 0;
+      const calculation = calculateEmployeePayrollLine({
+        fixedSalary,
+        variableAmount,
+        variablePercent,
+        additionalDeduction: additionalPayment,
+        daysWorked,
+        totalWorkingDays,
+        tdsEnabled: employee.tdsEnabled,
+        tdsPercent: Number(employee.tdsPercent || 0),
+      });
       return {
         employeeId: employee.id,
         totalWorkingDays,
@@ -293,9 +293,9 @@ export async function POST(req: NextRequest) {
         tdsPercent: employee.tdsEnabled
           ? Number(employee.tdsPercent || 0)
           : null,
-        tdsAmount,
-        variablePay,
-        totalPayable: Math.max(0, beforeTds - tdsAmount),
+        tdsAmount: calculation.tdsAmount,
+        variablePay: calculation.variablePay,
+        totalPayable: calculation.totalPayable,
       };
     });
   } catch (error) {

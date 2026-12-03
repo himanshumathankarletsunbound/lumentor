@@ -20,6 +20,7 @@ import {
   titleSubjectMentorMappingKey,
   type PayrollMappingRule,
 } from '../src/lib/classcard/payroll-mapping';
+import { calculateEmployeePayrollLine } from '../src/lib/payroll/employee-calculation';
 
 async function runAcceptanceTests() {
   // Ensure test starts with clean seed data
@@ -43,6 +44,33 @@ async function runAcceptanceTests() {
       failed++;
     }
   }
+
+  test('Employee variable percentage adds the configured variable earning', () => {
+    const fullVariable = calculateEmployeePayrollLine({
+      fixedSalary: 30000,
+      variableAmount: 5000,
+      variablePercent: 100,
+      additionalDeduction: 0,
+      daysWorked: 30,
+      totalWorkingDays: 30,
+      tdsEnabled: false,
+      tdsPercent: 0,
+    });
+    const doubleVariable = calculateEmployeePayrollLine({
+      fixedSalary: 30000,
+      variableAmount: 5000,
+      variablePercent: 200,
+      additionalDeduction: 0,
+      daysWorked: 30,
+      totalWorkingDays: 30,
+      tdsEnabled: false,
+      tdsPercent: 0,
+    });
+    assert.equal(fullVariable.variablePay, 5000);
+    assert.equal(fullVariable.totalPayable, 35000);
+    assert.equal(doubleVariable.variablePay, 10000);
+    assert.equal(doubleVariable.totalPayable, 40000);
+  });
 
   // --- 1. CREDENTIAL SECURITY ---
   test('Scenario 1: Classcard credentials are kept secure and masked for client visibility', () => {

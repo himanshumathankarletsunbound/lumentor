@@ -27,6 +27,7 @@ import {
   TableRow,
 } from "../../../components/ui/Table";
 import { formatCurrency } from "../../../lib/utils/formatters";
+import { calculateEmployeePayrollLine } from "../../../lib/payroll/employee-calculation";
 
 type PayrollInput = {
   variablePercent: string;
@@ -188,7 +189,7 @@ export default function EmployeePayrollPage() {
       additionalPayment: String(line.additionalPayment || 0),
     };
     const variablePercent = Math.min(
-      100,
+      999.99,
       Math.max(0, Number(input.variablePercent || 0)),
     );
     const variableAmount = Math.max(0, Number(input.variableAmount || 0));
@@ -196,27 +197,16 @@ export default function EmployeePayrollPage() {
       0,
       Number(input.additionalPayment || 0),
     );
-    const variablePay = Math.round(
-      (line.fixedSalary * variablePercent) / 100 + variableAmount,
-    );
-    const beforeTds = Math.max(
-      0,
-      Math.round(
-        (line.daysWorked / line.totalWorkingDays) * line.fixedSalary -
-          variablePay -
-          additionalPayment,
-      ),
-    );
-    const tdsAmount = line.employee.tdsEnabled
-      ? Math.round(
-          (beforeTds * Number(line.employee.tdsPercent || 0)) / 100,
-        )
-      : 0;
-    return {
-      variablePay,
-      tdsAmount,
-      totalPayable: Math.max(0, beforeTds - tdsAmount),
-    };
+    return calculateEmployeePayrollLine({
+      fixedSalary: line.fixedSalary,
+      variableAmount,
+      variablePercent,
+      additionalDeduction: additionalPayment,
+      daysWorked: line.daysWorked,
+      totalWorkingDays: line.totalWorkingDays,
+      tdsEnabled: line.employee.tdsEnabled,
+      tdsPercent: Number(line.employee.tdsPercent || 0),
+    });
   };
 
   const previewTotal = batch
@@ -446,7 +436,7 @@ export default function EmployeePayrollPage() {
             <Card>
               <CardHeader
                 title="1. Select payroll month"
-                subtitle="Uses recorded working days, fixed salary, variable deductions, and employee TDS settings. Mentor teaching payout is displayed separately."
+                subtitle="Uses recorded working days, fixed salary, variable earnings, deductions, and employee TDS settings. Mentor teaching payout is displayed separately."
               />
               <CardContent className="flex flex-wrap items-end gap-3">
                 <label className="text-sm font-semibold text-slate-700">
@@ -490,8 +480,9 @@ export default function EmployeePayrollPage() {
                           <TableHead>Working days</TableHead>
                           <TableHead>Leaves</TableHead>
                           <TableHead>Fixed salary</TableHead>
-                          <TableHead>Variable %</TableHead>
-                          <TableHead>Variable amount</TableHead>
+                          <TableHead>Variable % (100% = 1× base)</TableHead>
+                          <TableHead>Variable base</TableHead>
+                          <TableHead>Variable earned</TableHead>
                           <TableHead>Additional deduction</TableHead>
                           <TableHead>TDS</TableHead>
                           <TableHead>Employment salary</TableHead>
@@ -523,7 +514,8 @@ export default function EmployeePayrollPage() {
                                   className="w-20 rounded border border-slate-300 p-1.5 text-right"
                                   type="number"
                                   min="0"
-                                  max="100"
+                                  max="999.99"
+                                  step="0.01"
                                   value={input.variablePercent}
                                   onChange={(event) =>
                                     updateInput(
@@ -533,6 +525,9 @@ export default function EmployeePayrollPage() {
                                     )
                                   }
                                 />
+                              </TableCell>
+                              <TableCell className="font-medium text-emerald-700">
+                                +{formatCurrency(preview.variablePay, "INR")}
                               </TableCell>
                               <TableCell>
                                 <input
@@ -828,8 +823,9 @@ export default function EmployeePayrollPage() {
                             {formatCurrency(line.fixedSalary, "INR")}
                           </TableCell>
                           <TableCell>
-                            {line.variablePercent}% +{" "}
-                            {formatCurrency(line.variableAmount, "INR")}
+                            {line.variablePercent}% ×{" "}
+                            {formatCurrency(line.variableAmount, "INR")} ={" "}
+                            {formatCurrency(line.variablePay, "INR")}
                           </TableCell>
                           <TableCell>
                             {line.tdsPercent === null

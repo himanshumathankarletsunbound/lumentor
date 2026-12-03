@@ -25,6 +25,7 @@ import {
   TableRow,
 } from "../ui/Table";
 import { Tabs } from "../ui/Tabs";
+import { calculateEmployeePayrollLine } from "../../lib/payroll/employee-calculation";
 import { formatCurrency, formatDateTime } from "../../lib/utils/formatters";
 import type { ClassEvent, Mentor } from "../../lib/types/models";
 import type {
@@ -288,7 +289,7 @@ export function BulkPayrollWorkspace() {
       input?.additionalPayment ?? line.additionalPayment ?? 0,
     );
     const validPercent = Number.isFinite(variablePercent)
-      ? Math.min(100, Math.max(0, variablePercent))
+      ? Math.min(999.99, Math.max(0, variablePercent))
       : 0;
     const validVariableAmount = Number.isFinite(variableAmount)
       ? Math.max(0, variableAmount)
@@ -296,27 +297,23 @@ export function BulkPayrollWorkspace() {
     const validAdditionalPayment = Number.isFinite(additionalPayment)
       ? Math.max(0, additionalPayment)
       : 0;
-    const variablePay = Math.round(
-      (line.fixedSalary * validPercent) / 100 + validVariableAmount,
-    );
-    const beforeTds = Math.round(
-      (line.daysWorked / line.totalWorkingDays) * line.fixedSalary -
-        variablePay -
-        validAdditionalPayment,
-    );
-    const tdsAmount = line.employee.tdsEnabled
-      ? Math.round(
-          (Math.max(0, beforeTds) * Number(line.employee.tdsPercent || 0)) /
-            100,
-        )
-      : 0;
+    const calculation = calculateEmployeePayrollLine({
+      fixedSalary: line.fixedSalary,
+      variableAmount: validVariableAmount,
+      variablePercent: validPercent,
+      additionalDeduction: validAdditionalPayment,
+      daysWorked: line.daysWorked,
+      totalWorkingDays: line.totalWorkingDays,
+      tdsEnabled: line.employee.tdsEnabled,
+      tdsPercent: Number(line.employee.tdsPercent || 0),
+    });
     return {
       variablePercent: validPercent,
       variableAmount: validVariableAmount,
       additionalPayment: validAdditionalPayment,
-      variablePay,
-      tdsAmount,
-      totalPayable: Math.max(0, beforeTds - tdsAmount),
+      variablePay: calculation.variablePay,
+      tdsAmount: calculation.tdsAmount,
+      totalPayable: calculation.totalPayable,
     };
   };
   const employeeRequestLines = Object.fromEntries(
@@ -996,7 +993,7 @@ export function BulkPayrollWorkspace() {
           <Card>
             <CardHeader
               title="2. Employee payroll review"
-              subtitle="Uses the recorded monthly working days, fixed salary, optional variable deductions, and the employee's TDS setting. Mentor teaching payouts remain separate."
+              subtitle="Uses recorded monthly working days, fixed salary, variable earnings, deductions, and the employee's TDS setting. Mentor teaching payouts remain separate."
             />
             <CardContent className="space-y-4 overflow-x-auto">
               {employeeBatch ? (
@@ -1009,8 +1006,9 @@ export function BulkPayrollWorkspace() {
                         <TableHead>Working days</TableHead>
                         <TableHead>Leaves</TableHead>
                         <TableHead>Fixed salary</TableHead>
-                        <TableHead>Variable %</TableHead>
-                        <TableHead>Variable amount</TableHead>
+                        <TableHead>Variable % (100% = 1× base)</TableHead>
+                        <TableHead>Variable base</TableHead>
+                        <TableHead>Variable earned</TableHead>
                         <TableHead>Additional deduction</TableHead>
                         <TableHead>TDS</TableHead>
                         <TableHead>Total payable</TableHead>
@@ -1040,7 +1038,8 @@ export function BulkPayrollWorkspace() {
                                 aria-label={`Variable percentage for ${line.employee.firstName} ${line.employee.lastName}`}
                                 className="w-20 rounded border border-slate-300 p-1.5 text-right"
                                 min="0"
-                                max="100"
+                                max="999.99"
+                                step="0.01"
                                 type="number"
                                 value={input?.variablePercent ?? "0"}
                                 onChange={(event) =>
@@ -1051,6 +1050,9 @@ export function BulkPayrollWorkspace() {
                                   )
                                 }
                               />
+                            </TableCell>
+                            <TableCell className="font-medium text-emerald-700">
+                              +{formatCurrency(preview.variablePay)}
                             </TableCell>
                             <TableCell>
                               <input

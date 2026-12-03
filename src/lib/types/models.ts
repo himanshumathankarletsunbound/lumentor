@@ -152,6 +152,9 @@ export interface ClassEvent {
   classcardClassId?: string;
   mappedPayrollPlanId?: string;
   mappedPayrollPlanName?: string;
+  mappedPayrollRuleId?: string;
+  mappedPayrollScope?: 'EVENT' | 'TITLE_SUBJECT_MENTOR' | 'TITLE_SUBJECT' | 'LEGACY_TITLE';
+  mappedPayrollReason?: string;
   subjectName: string;
   mentorId: string;
   mentorName: string;

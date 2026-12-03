@@ -30,6 +30,7 @@ import {
   classcardDatePart,
   isClasscardDateInRange,
 } from "../classcard/date-range";
+import { buildPayrollMappingIndex } from "../classcard/payroll-mapping";
 import type { DatabasePenaltyCategory } from "../payroll/penalty-category";
 
 export async function nextMentorId(): Promise<string> {
@@ -805,7 +806,10 @@ export async function listClasses(
         where: { classEventId: { in: classEventIds } },
         select: {
           classEventId: true,
+          externalId: true,
           gibbonCourseClassId: true,
+          subjectExternalId: true,
+          subjectName: true,
           titleKey: true,
           rawPayload: true,
         },
@@ -823,7 +827,10 @@ export async function listClasses(
       .map((item) => [
         item.classEventId,
         {
+          externalEventId: item.externalId,
           classId: item.gibbonCourseClassId || undefined,
+          subjectExternalId: item.subjectExternalId,
+          subjectName: item.subjectName,
           titleKey: item.titleKey,
           rawPayload: item.rawPayload,
         },
@@ -854,27 +861,30 @@ export async function listClasses(
         );
       })
     : candidateClasses;
-  const mappings = await prisma.classcardClassMapping.findMany({
-    where: { status: "MAPPED" },
-    include: { payrollPlan: { select: { id: true, name: true } } },
-  });
-  const mappingByClassId = new Map(
-    mappings.map((item) => [item.gibbonCourseClassId, item]),
-  );
-  const titleMappings = await prisma.classcardTitleMapping.findMany({
-    include: { payrollPlan: { select: { id: true, name: true } } },
-  });
-  const mappingByTitle = new Map(
-    titleMappings.map((item) => [item.normalizedTitle, item]),
+  const [payrollMappingRules, titleMappings] = await Promise.all([
+    prisma.classcardPayrollMapping.findMany({
+      include: { payrollPlan: { select: { id: true, name: true, code: true } } },
+    }),
+    prisma.classcardTitleMapping.findMany({
+      include: { payrollPlan: { select: { id: true, name: true, code: true } } },
+    }),
+  ]);
+  const payrollMappingIndex = buildPayrollMappingIndex(
+    payrollMappingRules,
+    titleMappings,
   );
   return classes.map((item) => {
     const classcard = classcardByEventId.get(item.id);
-    const classcardClassId = classcard?.classId;
     const titleKey =
       classcard?.titleKey || normalizeClasscardTitle(item.title || "");
-    const mapping =
-      mappingByTitle.get(titleKey) ||
-      (classcardClassId ? mappingByClassId.get(classcardClassId) : undefined);
+    const mapping = payrollMappingIndex.resolve({
+      externalEventId: classcard?.externalEventId,
+      title: item.title,
+      titleKey,
+      subjectExternalId: classcard?.subjectExternalId,
+      subjectName: classcard?.subjectName || item.subject.name,
+      mentorId: item.mentorId,
+    });
     const statuses = item.attendances.map((attendance) => attendance.status);
     const summary: ClassEvent["attendanceStatusSummary"] =
       statuses.length === 0 || statuses.some((status) => status === "UNMARKED")
@@ -891,9 +901,12 @@ export async function listClasses(
       title: item.title,
       subjectId: item.subjectId,
       subjectPayrollPlanId: item.subject.payrollPlanId || undefined,
-      classcardClassId,
+      classcardClassId: classcard?.classId,
       mappedPayrollPlanId: mapping?.payrollPlanId || undefined,
       mappedPayrollPlanName: mapping?.payrollPlan?.name || undefined,
+      mappedPayrollRuleId: mapping?.ruleId,
+      mappedPayrollScope: mapping?.scope,
+      mappedPayrollReason: mapping?.reason,
       subjectName: item.subject.name,
       mentorId: item.mentorId,
       mentorName: `${item.mentor.firstName} ${item.mentor.lastName}`,

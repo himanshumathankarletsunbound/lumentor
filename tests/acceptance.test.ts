@@ -13,6 +13,13 @@ import { hashPassword, verifyPassword, generateResetToken } from '../src/lib/aut
 import { CurrentUser } from '../src/lib/types/auth';
 import { normalizePenaltyCategory } from '../src/lib/payroll/penalty-category';
 import { isUsableClasscardStaffId } from '../src/lib/classcard/staff-id';
+import {
+  buildPayrollMappingIndex,
+  eventPayrollMappingKey,
+  titleSubjectMappingKey,
+  titleSubjectMentorMappingKey,
+  type PayrollMappingRule,
+} from '../src/lib/classcard/payroll-mapping';
 
 async function runAcceptanceTests() {
   // Ensure test starts with clean seed data
@@ -1097,6 +1104,70 @@ async function runAcceptanceTests() {
     assert(!isUsableClasscardStaffId('LEGACY-LU-MEM-2026-55'), 'Legacy placeholder IDs must be rejected');
     assert(!isUsableClasscardStaffId(' legacy-test '), 'Placeholder matching must ignore case and whitespace');
     assert(!isUsableClasscardStaffId(''), 'Empty staff IDs must be rejected');
+  });
+
+  // --- 33. SUBJECT-AWARE PAYROLL MAPPING ---
+  test('Scenario 33: Payroll mapping resolves event, mentor, subject, and legacy scopes deterministically', () => {
+    const title = 'ub16373_aansh y-chem_ind';
+    const regularPlan = { id: 'plan-regular', name: 'Regular Chemistry', code: 'CHEM-IND' };
+    const demoPlan = { id: 'plan-demo', name: 'Demo IAA 1O1', code: 'DEMO-IAA-1O1' };
+    const exceptionPlan = { id: 'plan-exception', name: 'Approved Exception', code: 'EXCEPTION' };
+    const rules: PayrollMappingRule[] = [
+      {
+        id: 'regular-rule',
+        mappingKey: titleSubjectMappingKey(title, '50116', 'One to One Session'),
+        scope: 'TITLE_SUBJECT',
+        payrollPlanId: regularPlan.id,
+        status: 'MAPPED',
+        payrollPlan: regularPlan,
+      },
+      {
+        id: 'trial-rule',
+        mappingKey: titleSubjectMappingKey(title, '50118', 'Trial_One to One'),
+        scope: 'TITLE_SUBJECT',
+        payrollPlanId: demoPlan.id,
+        status: 'MAPPED',
+        payrollPlan: demoPlan,
+      },
+      {
+        id: 'mentor-rule',
+        mappingKey: titleSubjectMentorMappingKey(title, '50118', 'Trial_One to One', 'mentor-sudeshna'),
+        scope: 'TITLE_SUBJECT_MENTOR',
+        payrollPlanId: exceptionPlan.id,
+        status: 'MAPPED',
+        payrollPlan: exceptionPlan,
+      },
+      {
+        id: 'event-rule',
+        mappingKey: eventPayrollMappingKey('20963691'),
+        scope: 'EVENT',
+        payrollPlanId: exceptionPlan.id,
+        status: 'MAPPED',
+        payrollPlan: exceptionPlan,
+      },
+    ];
+    const index = buildPayrollMappingIndex(rules, [{
+      id: 'legacy-title',
+      normalizedTitle: title,
+      payrollPlanId: 'legacy-plan',
+      status: 'MAPPED',
+      payrollPlan: { id: 'legacy-plan', name: 'Legacy', code: 'LEGACY' },
+    }]);
+
+    assert.equal(index.resolve({ titleKey: title, subjectExternalId: '50116', mentorId: 'mentor-muskan' })?.payrollPlanId, regularPlan.id);
+    assert.equal(index.resolve({ titleKey: title, subjectExternalId: '50118', mentorId: 'mentor-muskan' })?.payrollPlanId, demoPlan.id);
+    assert.equal(index.resolve({ titleKey: title, subjectExternalId: '50118', mentorId: 'mentor-sudeshna' })?.payrollPlanId, exceptionPlan.id);
+    assert.equal(index.resolve({ externalEventId: '20963691', titleKey: title, subjectExternalId: '50118', mentorId: 'mentor-muskan' })?.scope, 'EVENT');
+    assert.equal(index.resolve({ titleKey: title, subjectExternalId: 'unknown' })?.scope, 'LEGACY_TITLE');
+
+    const unsafeLegacy = buildPayrollMappingIndex([], [{
+      id: 'review-title',
+      normalizedTitle: title,
+      payrollPlanId: 'legacy-plan',
+      status: 'NEEDS_REVIEW',
+      payrollPlan: { id: 'legacy-plan', name: 'Legacy', code: 'LEGACY' },
+    }]);
+    assert.equal(unsafeLegacy.resolve({ titleKey: title, subjectExternalId: '50118' }), undefined);
   });
 
   // Post-test cleanup: ensure consistent baseline data in store

@@ -112,6 +112,12 @@ enum ClasscardClassMappingStatus {
   NEEDS_REVIEW
 }
 
+enum ClasscardPayrollMappingScope {
+  TITLE_SUBJECT
+  TITLE_SUBJECT_MENTOR
+  EVENT
+}
+
 model Organization {
   id        String   @id @default(uuid())
   name      String
@@ -183,6 +189,7 @@ model ClasscardEvent {
   @@index([classcardStaffId, startTime])
   @@index([gibbonCourseClassId, startTime])
   @@index([titleKey])
+  @@index([titleKey, subjectExternalId])
 }
 
 model ClasscardTitleMapping {
@@ -198,6 +205,33 @@ model ClasscardTitleMapping {
   createdAt       DateTime                    @default(now())
   updatedAt       DateTime                    @updatedAt
 
+  @@index([payrollPlanId])
+  @@index([status])
+}
+
+model ClasscardPayrollMapping {
+  id                String                       @id @default(uuid())
+  mappingKey        String                       @unique
+  scope             ClasscardPayrollMappingScope
+  normalizedTitle   String?
+  displayTitle      String?
+  subjectExternalId String?
+  subjectName       String?
+  mentorId          String?
+  mentor            Mentor?                      @relation(fields: [mentorId], references: [id], onDelete: Cascade)
+  externalEventId   String?
+  payrollPlanId     String?
+  payrollPlan       PayrollPlan?                 @relation(fields: [payrollPlanId], references: [id], onDelete: SetNull)
+  status            ClasscardClassMappingStatus  @default(UNMAPPED)
+  mappedById        String?
+  mappedBy          User?                        @relation("ClasscardPayrollMappings", fields: [mappedById], references: [id], onDelete: SetNull)
+  mappedAt          DateTime?
+  createdAt         DateTime                     @default(now())
+  updatedAt         DateTime                     @updatedAt
+
+  @@index([normalizedTitle, subjectExternalId])
+  @@index([mentorId])
+  @@index([externalEventId])
   @@index([payrollPlanId])
   @@index([status])
 }
@@ -246,11 +280,12 @@ model User {
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
-  auditEvents            AuditEvent[]
-  auditReviews           MentorReview[]          @relation("AuditReviews")
-  operationReviews       MentorReview[]          @relation("OperationReviews")
-  classcardClassMappings ClasscardClassMapping[] @relation("ClasscardClassMappings")
-  classcardTitleMappings ClasscardTitleMapping[] @relation("ClasscardTitleMappings")
+  auditEvents              AuditEvent[]
+  auditReviews             MentorReview[]            @relation("AuditReviews")
+  operationReviews         MentorReview[]            @relation("OperationReviews")
+  classcardClassMappings   ClasscardClassMapping[]   @relation("ClasscardClassMappings")
+  classcardTitleMappings   ClasscardTitleMapping[]   @relation("ClasscardTitleMappings")
+  classcardPayrollMappings ClasscardPayrollMapping[] @relation("ClasscardPayrollMappings")
 }
 
 model Employee {
@@ -456,17 +491,18 @@ model Mentor {
   createdAt              DateTime       @default(now())
   updatedAt              DateTime       @updatedAt
 
-  user                  User?
-  payrollAssignments    MentorPayrollPlan[]
-  initiativeEntries     InitiativeEntry[]
-  classes               ClassEvent[]
-  penalties             Penalty[]
-  adjustments           Adjustment[]
-  lineItems             PayrollLineItem[]
-  sheetPayrollLineItems SheetPayrollLineItem[]
-  payslips              Payslip[]
-  reviews               MentorReview[]
-  classcardEvents       ClasscardEvent[]
+  user                     User?
+  payrollAssignments       MentorPayrollPlan[]
+  initiativeEntries        InitiativeEntry[]
+  classes                  ClassEvent[]
+  penalties                Penalty[]
+  adjustments              Adjustment[]
+  lineItems                PayrollLineItem[]
+  sheetPayrollLineItems    SheetPayrollLineItem[]
+  payslips                 Payslip[]
+  reviews                  MentorReview[]
+  classcardEvents          ClasscardEvent[]
+  classcardPayrollMappings ClasscardPayrollMapping[]
 }
 
 model MentorPayrollPlan {
@@ -538,22 +574,22 @@ model ClassEvent {
 }
 
 model ClassAttendance {
-  id                  String           @id @default(uuid())
-  classEventId        String
-  classEvent          ClassEvent       @relation(fields: [classEventId], references: [id], onDelete: Cascade)
-  studentId           String
-  student             Student          @relation(fields: [studentId], references: [id])
-  status              AttendanceStatus @default(UNMARKED)
-  markedAt            DateTime?
-  markedBy            String?
-  notes               String?
-  externalId          String?
-  provenance          DataProvenance   @default(LOCALLY_CREATED)
-  isManualOverride    Boolean          @default(false)
-  manualOverrideAt    DateTime?
-  manualOverrideBy    String?
-  createdAt           DateTime         @default(now())
-  updatedAt           DateTime         @updatedAt
+  id               String           @id @default(uuid())
+  classEventId     String
+  classEvent       ClassEvent       @relation(fields: [classEventId], references: [id], onDelete: Cascade)
+  studentId        String
+  student          Student          @relation(fields: [studentId], references: [id])
+  status           AttendanceStatus @default(UNMARKED)
+  markedAt         DateTime?
+  markedBy         String?
+  notes            String?
+  externalId       String?
+  provenance       DataProvenance   @default(LOCALLY_CREATED)
+  isManualOverride Boolean          @default(false)
+  manualOverrideAt DateTime?
+  manualOverrideBy String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
 
   @@unique([classEventId, studentId])
 }
@@ -663,12 +699,13 @@ model PayrollPlan {
   createdAt                  DateTime          @default(now())
   updatedAt                  DateTime          @updatedAt
 
-  mentors                Mentor[]
-  mentorAssignments      MentorPayrollPlan[]
-  subjects               Subject[]
-  payrollLineItems       PayrollLineItem[]
-  classcardClassMappings ClasscardClassMapping[]
-  classcardTitleMappings ClasscardTitleMapping[]
+  mentors                  Mentor[]
+  mentorAssignments        MentorPayrollPlan[]
+  subjects                 Subject[]
+  payrollLineItems         PayrollLineItem[]
+  classcardClassMappings   ClasscardClassMapping[]
+  classcardTitleMappings   ClasscardTitleMapping[]
+  classcardPayrollMappings ClasscardPayrollMapping[]
 }
 
 model Penalty {

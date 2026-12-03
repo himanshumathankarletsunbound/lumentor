@@ -32,42 +32,88 @@ type ClassRow = {
   classId: string | null;
   classIds: string[];
   title: string;
-  titles: string[];
+  normalizedTitle: string;
+  subjectKey: string;
+  subjectExternalId: string | null;
+  subjectName: string | null;
   eventCount: number;
   mentors: Array<{ id: string; name: string }>;
   studentCount: number;
   firstSession: string;
   lastSession: string;
-  subjectIds: string[];
-  subjectNames: string[];
   mappingStatus: "MAPPED" | "UNMAPPED" | "NEEDS_REVIEW";
+  mappingScope: "TITLE_SUBJECT" | "LEGACY_TITLE" | null;
   payrollPlan: Plan | null;
+  fallbackPayrollPlan: Plan | null;
+  isMixedTitle: boolean;
+  warning: string | null;
 };
 type Detail = {
-  classId: string | null;
   title: string;
+  normalizedTitle: string;
+  subjectKey: string;
+  subjectExternalId: string | null;
+  subjectName: string | null;
   mapping: {
+    id: string;
     payrollPlanId: string | null;
+    payrollPlan: Plan | null;
     status: string;
-    displayTitle: string | null;
+    scope: "TITLE_SUBJECT";
   } | null;
+  legacyMapping: {
+    id: string;
+    payrollPlanId: string | null;
+    payrollPlan: Plan | null;
+    status: string;
+  } | null;
+  overrides: Array<{
+    id: string;
+    scope: "TITLE_SUBJECT_MENTOR" | "EVENT";
+    payrollPlanId: string | null;
+    payrollPlan: Plan | null;
+    status: string;
+    mentor: { id: string; name: string } | null;
+    externalEventId: string | null;
+  }>;
   events: Array<{
     externalId: string;
+    classId: string | null;
     title: string;
     startTime: string;
     endTime: string;
     subjectExternalId: string | null;
     subjectName: string | null;
-    mentor: string | null;
+    mentor: { id: string; name: string } | null;
     studentIds: string[];
   }>;
 };
 
 type RowLimitOption = "20" | "30" | "custom" | "all";
 
+type ApiPayload = {
+  success?: boolean;
+  error?: string;
+  requiresConfirmation?: boolean;
+  affectedEvents?: number;
+  rows?: ClassRow[];
+  plans?: Array<Plan & { isActive?: boolean }>;
+  records?: Mentor[];
+  summary?: {
+    total: number;
+    mapped: number;
+    unmapped: number;
+    needsReview: number;
+    mixedTitles: number;
+  };
+  total?: number;
+  page?: number;
+  detail?: Detail;
+};
+
 async function readApiPayload(
   response: Response,
-): Promise<Record<string, any>> {
+): Promise<ApiPayload> {
   const body = await response.text();
   if (!body.trim()) {
     return {
@@ -76,7 +122,7 @@ async function readApiPayload(
     };
   }
   try {
-    return JSON.parse(body) as Record<string, any>;
+    return JSON.parse(body) as ApiPayload;
   } catch {
     return {
       success: false,
@@ -93,7 +139,7 @@ export default function TitleMapperPage() {
     mapped: 0,
     unmapped: 0,
     needsReview: 0,
-    missingClassId: 0,
+    mixedTitles: 0,
   });
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -112,6 +158,11 @@ export default function TitleMapperPage() {
   } | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState("");
+  const [mappingScope, setMappingScope] = useState<
+    "TITLE_SUBJECT" | "TITLE_SUBJECT_MENTOR" | "EVENT"
+  >("TITLE_SUBJECT");
+  const [selectedMentorId, setSelectedMentorId] = useState("");
+  const [selectedEventId, setSelectedEventId] = useState("");
   const [planSearch, setPlanSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [unmapping, setUnmapping] = useState(false);
@@ -148,13 +199,13 @@ export default function TitleMapperPage() {
             classesPayload.error || "Unable to load Classcard classes.",
           );
         setRows(classesPayload.rows || []);
-        setSummary(classesPayload.summary);
-        setTotal(classesPayload.total);
-        setPage(classesPayload.page);
+        if (classesPayload.summary) setSummary(classesPayload.summary);
+        setTotal(classesPayload.total || 0);
+        setPage(classesPayload.page || 1);
         if (plansResponse.ok && plansPayload.success)
           setPlans(
             (plansPayload.plans || []).filter(
-              (plan: Plan & { isActive?: boolean }) => plan.isActive !== false,
+              (plan) => plan.isActive !== false,
             ),
           );
         if (mentorsResponse.ok) {
@@ -183,10 +234,10 @@ export default function TitleMapperPage() {
 
   const openDetail = async (row: ClassRow) => {
     const response = await fetch(
-      `/api/classcard/title-mapper?title=${encodeURIComponent(row.title)}`,
+      `/api/classcard/title-mapper?title=${encodeURIComponent(row.title)}&subjectKey=${encodeURIComponent(row.subjectKey)}`,
     );
     const payload = await readApiPayload(response);
-    if (!response.ok || !payload.success) {
+    if (!response.ok || !payload.success || !payload.detail) {
       setNotice({
         type: "error",
         message: payload.error || "Unable to load class details.",
@@ -197,32 +248,77 @@ export default function TitleMapperPage() {
     setSelectedPlanId(
       payload.detail.mapping?.payrollPlanId || row.payrollPlan?.id || "",
     );
+    setMappingScope("TITLE_SUBJECT");
+    setSelectedMentorId(payload.detail.events[0]?.mentor?.id || "");
+    setSelectedEventId(payload.detail.events[0]?.externalId || "");
     setPlanSearch("");
   };
 
-  const saveMapping = async () => {
+  const scopedMapping = detail
+    ? mappingScope === "TITLE_SUBJECT"
+      ? detail.mapping
+      : detail.overrides.find((mapping) =>
+          mappingScope === "TITLE_SUBJECT_MENTOR"
+            ? mapping.scope === mappingScope && mapping.mentor?.id === selectedMentorId
+            : mapping.scope === mappingScope && mapping.externalEventId === selectedEventId,
+        ) || null
+    : null;
+
+  const planForScope = (
+    scope: typeof mappingScope,
+    mentorIdForScope: string,
+    eventIdForScope: string,
+  ) => {
+    if (!detail) return "";
+    if (scope === "TITLE_SUBJECT") {
+      return (
+        detail.mapping?.payrollPlanId ||
+        detail.legacyMapping?.payrollPlanId ||
+        ""
+      );
+    }
+    const mapping = detail.overrides.find((override) =>
+      scope === "TITLE_SUBJECT_MENTOR"
+        ? override.scope === scope && override.mentor?.id === mentorIdForScope
+        : override.scope === scope && override.externalEventId === eventIdForScope,
+    );
+    return mapping?.payrollPlanId || "";
+  };
+
+  const saveMapping = async (confirmMismatch = false) => {
     if (!detail || !selectedPlanId) return;
     setSaving(true);
     try {
-      const row = rows.find((item) => item.title === detail.title);
       const response = await fetch("/api/classcard/title-mapper", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          classId: detail.classId,
           title: detail.title,
+          subjectExternalId: detail.subjectExternalId,
+          subjectName: detail.subjectName,
           payrollPlanId: selectedPlanId,
-          displayTitle: row?.title || detail.events[0]?.title || "",
+          scope: mappingScope,
+          mentorId:
+            mappingScope === "TITLE_SUBJECT_MENTOR" ? selectedMentorId : null,
+          externalEventId: mappingScope === "EVENT" ? selectedEventId : null,
+          confirmMismatch,
         }),
       });
       const payload = await readApiPayload(response);
+      if (response.status === 409 && payload.requiresConfirmation) {
+        if (window.confirm(`${payload.error} Save this mapping anyway?`)) {
+          setSaving(false);
+          await saveMapping(true);
+        }
+        return;
+      }
       if (!response.ok || !payload.success)
         throw new Error(
           payload.error || "Unable to save payroll-plan mapping.",
         );
       setNotice({
         type: "success",
-        message: `Saved payroll-plan mapping for Classcard class ${detail.classId}.`,
+        message: `Saved ${mappingScope.toLowerCase().replaceAll("_", " ")} mapping across ${payload.affectedEvents} session(s).`,
       });
       setDetail(null);
       await load(page);
@@ -238,17 +334,24 @@ export default function TitleMapperPage() {
   };
 
   const unmapPayrollPlan = async () => {
-    if (!detail) return;
+    if (!detail || !scopedMapping) return;
     if (
       !window.confirm(
-        `Unmap the payroll plan from "${detail.title}"? This affects every Classcard session range for this title but does not change historical payouts.`,
+        `Unmap this ${mappingScope.toLowerCase().replaceAll("_", " ")} rule from "${detail.title}"? Historical payouts will not change.`,
       )
     )
       return;
     setUnmapping(true);
     try {
-      const params = new URLSearchParams({ title: detail.title });
-      if (detail.classId) params.set("classId", detail.classId);
+      const params = new URLSearchParams({
+        title: detail.title,
+        subjectExternalId: detail.subjectExternalId || "",
+        subjectName: detail.subjectName || "",
+        scope: mappingScope,
+      });
+      if (mappingScope === "TITLE_SUBJECT_MENTOR")
+        params.set("mentorId", selectedMentorId);
+      if (mappingScope === "EVENT") params.set("externalEventId", selectedEventId);
       const response = await fetch(
         `/api/classcard/title-mapper?${params.toString()}`,
         { method: "DELETE" },
@@ -259,7 +362,7 @@ export default function TitleMapperPage() {
       }
       setNotice({
         type: "success",
-        message: `Unmapped the payroll plan from ${payload.count} Classcard class ID(s) for "${detail.title}".`,
+        message: `Unmapped the selected payroll rule for "${detail.title}".`,
       });
       setDetail(null);
       await load(page);
@@ -301,6 +404,8 @@ export default function TitleMapperPage() {
             : []
         ).join(", "),
         "Class title": row.title,
+        Subject: row.subjectName || "Not configured",
+        "Subject ID": row.subjectExternalId || "",
         Events: row.eventCount,
         "Mentors / students": `${row.mentors.map((mentor) => mentor.name).join(", ") || "Unmapped"} · ${row.studentCount} student${row.studentCount === 1 ? "" : "s"}`,
         "Session range": `${new Date(row.firstSession).toLocaleDateString()} to ${new Date(row.lastSession).toLocaleDateString()}`,
@@ -314,6 +419,8 @@ export default function TitleMapperPage() {
         header: [
           "Classcard Class ID",
           "Class title",
+          "Subject",
+          "Subject ID",
           "Events",
           "Mentors / students",
           "Session range",
@@ -324,6 +431,8 @@ export default function TitleMapperPage() {
       sheet["!cols"] = [
         { wch: 30 },
         { wch: 36 },
+        { wch: 28 },
+        { wch: 16 },
         { wch: 10 },
         { wch: 44 },
         { wch: 25 },
@@ -359,11 +468,11 @@ export default function TitleMapperPage() {
     void load(Math.min(requestedPage, pageCount));
   };
   const metrics = [
-    ["Unique classes", summary.total],
+    ["Title and subject groups", summary.total],
     ["Mapped", summary.mapped],
     ["Unmapped", summary.unmapped],
     ["Needs review", summary.needsReview],
-    ["Missing class ID", summary.missingClassId],
+    ["Mixed titles", summary.mixedTitles],
   ];
   return (
     <AppShell>
@@ -372,8 +481,8 @@ export default function TitleMapperPage() {
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Title Mapper</h1>
             <p className="mt-1 text-sm text-slate-500">
-              Map each Classcard title once. The same payroll plan then applies
-              across every session range for that title.
+              Map each Classcard title and subject once. Session ranges and
+              Classcard class IDs do not create duplicate mappings.
             </p>
           </div>
           <div className="flex gap-2">
@@ -418,7 +527,7 @@ export default function TitleMapperPage() {
         <Card>
           <CardHeader
             title="Classcard titles"
-            subtitle="Rows are grouped by title, regardless of session range or Classcard class ID."
+            subtitle="The same title appears separately only when Classcard reports a different subject."
           />
           <CardContent className="space-y-4">
             <div className="grid gap-3 md:grid-cols-5">
@@ -428,7 +537,7 @@ export default function TitleMapperPage() {
                   className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search Classcard class ID or title"
+                  placeholder="Search title, subject, subject ID, or class ID"
                 />
               </label>
               <select
@@ -475,13 +584,14 @@ export default function TitleMapperPage() {
             </Button>
             {loading ? (
               <p className="py-10 text-center text-sm text-slate-500">
-                Loading unique Classcard titles…
+                Loading title and subject mappings…
               </p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Title</TableHead>
+                    <TableHead>Subject</TableHead>
                     <TableHead>Sessions</TableHead>
                     <TableHead>Mentors / students</TableHead>
                     <TableHead>Payroll plan</TableHead>
@@ -491,9 +601,25 @@ export default function TitleMapperPage() {
                 </TableHeader>
                 <TableBody>
                   {rows.map((row) => (
-                    <TableRow key={row.title.toLocaleLowerCase()}>
+                    <TableRow key={`${row.normalizedTitle}|${row.subjectKey}`}>
                       <TableCell>
                         <p className="font-medium">{row.title}</p>
+                        {row.isMixedTitle && (
+                          <p className="mt-1 text-xs font-medium text-amber-700">
+                            Mixed title
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <p>{row.subjectName || "Not configured"}</p>
+                        <p className="font-mono text-xs text-slate-500">
+                          {row.subjectExternalId || "No subject ID"}
+                        </p>
+                        {row.warning && (
+                          <p className="mt-1 max-w-xs text-xs text-amber-700">
+                            {row.warning}
+                          </p>
+                        )}
                       </TableCell>
                       <TableCell>{row.eventCount}</TableCell>
                       <TableCell>
@@ -508,9 +634,20 @@ export default function TitleMapperPage() {
                         </p>
                       </TableCell>
                       <TableCell>
-                        {row.payrollPlan
-                          ? `${row.payrollPlan.name} · ${row.payrollPlan.code}`
-                          : "—"}
+                        {row.payrollPlan ? (
+                          <>
+                            <p>{row.payrollPlan.name} · {row.payrollPlan.code}</p>
+                            <p className="text-xs text-slate-500">
+                              {row.mappingScope === "LEGACY_TITLE"
+                                ? "Legacy title fallback"
+                                : "Title + subject"}
+                            </p>
+                          </>
+                        ) : row.fallbackPayrollPlan ? (
+                          <p className="text-xs text-amber-700">
+                            Review legacy plan: {row.fallbackPayrollPlan.name}
+                          </p>
+                        ) : "—"}
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -541,11 +678,11 @@ export default function TitleMapperPage() {
                   {rows.length === 0 && (
                     <TableRow>
                       <TableCell
-                        colSpan={6}
+                        colSpan={7}
                         className="py-10 text-center text-sm text-slate-500"
                       >
-                        No stored Classcard titles match these filters. Fetch
-                        events first.
+                        No stored Classcard title and subject groups match these
+                        filters. Fetch events first.
                       </TableCell>
                     </TableRow>
                   )}
@@ -644,7 +781,7 @@ export default function TitleMapperPage() {
           maxWidth="2xl"
           footer={
             <>
-              {detail?.mapping?.status === "MAPPED" && (
+              {scopedMapping?.status === "MAPPED" && (
                 <Button
                   variant="danger"
                   disabled={saving || unmapping}
@@ -658,7 +795,14 @@ export default function TitleMapperPage() {
                 Cancel
               </Button>
               <Button
-                disabled={!selectedPlanId || saving || unmapping}
+                disabled={
+                  !selectedPlanId ||
+                  !detail?.subjectExternalId ||
+                  (mappingScope === "TITLE_SUBJECT_MENTOR" && !selectedMentorId) ||
+                  (mappingScope === "EVENT" && !selectedEventId) ||
+                  saving ||
+                  unmapping
+                }
                 leftIcon={<Check className="h-4 w-4" />}
                 onClick={() => void saveMapping()}
               >
@@ -670,6 +814,92 @@ export default function TitleMapperPage() {
           {detail && (
             <div className="space-y-5">
               <div>
+                <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <p className="font-medium text-slate-900">
+                    {detail.subjectName || "Subject not configured"}
+                  </p>
+                  <p className="font-mono text-xs text-slate-500">
+                    Subject ID: {detail.subjectExternalId || "Unavailable"}
+                  </p>
+                  {!detail.subjectExternalId && (
+                    <p className="mt-2 text-xs font-medium text-amber-700">
+                      A stable Classcard subject ID is required before a new mapping can be saved.
+                    </p>
+                  )}
+                  {!detail.mapping && detail.legacyMapping?.payrollPlan && (
+                    <p className="mt-2 text-xs text-amber-700">
+                      Legacy title fallback: {detail.legacyMapping.payrollPlan.name} · {detail.legacyMapping.payrollPlan.code}. Saving creates a safer subject-specific rule.
+                    </p>
+                  )}
+                </div>
+                <label className="block text-sm font-medium text-slate-700">
+                  Mapping scope
+                  <select
+                    className="mt-1 w-full rounded-lg border border-slate-200 p-2"
+                    value={mappingScope}
+                    onChange={(event) => {
+                      const scope = event.target.value as typeof mappingScope;
+                      setMappingScope(scope);
+                      setSelectedPlanId(
+                        planForScope(scope, selectedMentorId, selectedEventId),
+                      );
+                    }}
+                  >
+                    <option value="TITLE_SUBJECT">This title and subject</option>
+                    <option value="TITLE_SUBJECT_MENTOR">This title, subject, and mentor</option>
+                    <option value="EVENT">One Classcard event</option>
+                  </select>
+                </label>
+                {mappingScope === "TITLE_SUBJECT_MENTOR" && (
+                  <label className="mt-3 block text-sm font-medium text-slate-700">
+                    Mentor exception
+                    <select
+                      className="mt-1 w-full rounded-lg border border-slate-200 p-2"
+                      value={selectedMentorId}
+                      onChange={(event) => {
+                        setSelectedMentorId(event.target.value);
+                        setSelectedPlanId(
+                          planForScope(
+                            "TITLE_SUBJECT_MENTOR",
+                            event.target.value,
+                            selectedEventId,
+                          ),
+                        );
+                      }}
+                    >
+                      <option value="">Select mentor</option>
+                      {[...new Map(detail.events.filter((event) => event.mentor).map((event) => [event.mentor!.id, event.mentor!])).values()].map((mentor) => (
+                        <option key={mentor.id} value={mentor.id}>{mentor.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {mappingScope === "EVENT" && (
+                  <label className="mt-3 block text-sm font-medium text-slate-700">
+                    Event override
+                    <select
+                      className="mt-1 w-full rounded-lg border border-slate-200 p-2"
+                      value={selectedEventId}
+                      onChange={(event) => {
+                        setSelectedEventId(event.target.value);
+                        setSelectedPlanId(
+                          planForScope(
+                            "EVENT",
+                            selectedMentorId,
+                            event.target.value,
+                          ),
+                        );
+                      }}
+                    >
+                      <option value="">Select event</option>
+                      {detail.events.map((event) => (
+                        <option key={event.externalId} value={event.externalId}>
+                          {event.externalId} · {new Date(event.startTime).toLocaleString()} · {event.mentor?.name || "Unmapped"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <label className="text-sm font-medium text-slate-700">
                   Search payroll plan
                   <input
@@ -726,7 +956,7 @@ export default function TitleMapperPage() {
                         <TableCell>
                           {new Date(event.startTime).toLocaleString()}
                         </TableCell>
-                        <TableCell>{event.mentor || "Unmapped"}</TableCell>
+                        <TableCell>{event.mentor?.name || "Unmapped"}</TableCell>
                         <TableCell>{event.studentIds.length}</TableCell>
                         <TableCell>
                           {event.subjectName || "Not configured"}
@@ -736,6 +966,24 @@ export default function TitleMapperPage() {
                   </TableBody>
                 </Table>
               </div>
+              {detail.overrides.length > 0 && (
+                <div className="rounded-lg border border-slate-200 p-3">
+                  <p className="text-sm font-semibold text-slate-900">Saved exceptions</p>
+                  <div className="mt-2 space-y-2 text-xs text-slate-600">
+                    {detail.overrides.map((override) => (
+                      <p key={override.id}>
+                        {override.scope === "EVENT"
+                          ? `Event ${override.externalEventId}`
+                          : `Mentor ${override.mentor?.name || "Unmapped"}`}
+                        {" → "}
+                        {override.payrollPlan
+                          ? `${override.payrollPlan.name} · ${override.payrollPlan.code}`
+                          : override.status.replaceAll("_", " ")}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </Modal>

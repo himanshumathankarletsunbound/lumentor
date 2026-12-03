@@ -588,7 +588,15 @@ export default function EmployeePayrollPage() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {batch.lines.map((line) => {
+                        {[...batch.lines]
+                          .sort((left, right) =>
+                            `${left.employee.firstName} ${left.employee.lastName}`.localeCompare(
+                              `${right.employee.firstName} ${right.employee.lastName}`,
+                              undefined,
+                              { sensitivity: "base" },
+                            ),
+                          )
+                          .map((line) => {
                           const preview = linePreview(line);
                           const input = inputs[line.employeeId] || emptyInput();
                           return (

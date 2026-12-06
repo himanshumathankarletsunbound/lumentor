@@ -557,6 +557,12 @@ export function Sidebar({
             module: "payroll_processing",
           },
           {
+            name: "Combined Payroll",
+            href: "/finance/combined-payroll",
+            icon: <Calculator className="w-4 h-4" />,
+            module: "payroll_processing",
+          },
+          {
             name: "Single Payout",
             href: "/finance/single-payout",
             icon: <CreditCard className="w-4 h-4" />,

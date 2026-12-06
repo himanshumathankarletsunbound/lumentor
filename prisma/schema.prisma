@@ -289,30 +289,31 @@ model User {
 }
 
 model Employee {
-  id                String                      @id @default(uuid())
-  employeeCode      String                      @unique
-  userId            String?                     @unique
-  user              User?                       @relation(fields: [userId], references: [id], onDelete: SetNull)
-  branchId          String?
-  branch            Branch?                     @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  firstName         String
-  lastName          String
-  email             String                      @unique
-  phone             String?
-  department        String?
-  jobTitle          String?
-  startDate         DateTime?
-  fixedPay          Decimal                     @default(0) @db.Decimal(12, 2)
-  variablePay       Decimal                     @default(0) @db.Decimal(12, 2)
-  tdsEnabled        Boolean                     @default(false)
-  tdsPercent        Decimal?                    @db.Decimal(5, 2)
-  status            EmployeeStatus              @default(ACTIVE)
-  createdAt         DateTime                    @default(now())
-  updatedAt         DateTime                    @updatedAt
-  leaveRequests     LeaveRequest[]
-  payrollLines      EmployeePayrollLine[]
-  monthlyAttendance EmployeeMonthlyAttendance[]
-  attendanceRecords EmployeeAttendance[]
+  id                  String                      @id @default(uuid())
+  employeeCode        String                      @unique
+  userId              String?                     @unique
+  user                User?                       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  branchId            String?
+  branch              Branch?                     @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  firstName           String
+  lastName            String
+  email               String                      @unique
+  phone               String?
+  department          String?
+  jobTitle            String?
+  startDate           DateTime?
+  fixedPay            Decimal                     @default(0) @db.Decimal(12, 2)
+  variablePay         Decimal                     @default(0) @db.Decimal(12, 2)
+  tdsEnabled          Boolean                     @default(false)
+  tdsPercent          Decimal?                    @db.Decimal(5, 2)
+  status              EmployeeStatus              @default(ACTIVE)
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+  leaveRequests       LeaveRequest[]
+  payrollLines        EmployeePayrollLine[]
+  unifiedPayrollLines UnifiedPayrollLine[]
+  monthlyAttendance   EmployeeMonthlyAttendance[]
+  attendanceRecords   EmployeeAttendance[]
 }
 
 model EmployeeMonthlyAttendance {
@@ -369,8 +370,8 @@ model EmployeePayrollLine {
   employee          Employee             @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   totalWorkingDays  Int
   daysWorked        Int
-  leaveDays         Decimal            @db.Decimal(6, 2)
-  halfDays          Int                @default(0)
+  leaveDays         Decimal              @db.Decimal(6, 2)
+  halfDays          Int                  @default(0)
   fixedSalary       Decimal              @db.Decimal(12, 2)
   variablePercent   Decimal              @default(0) @db.Decimal(5, 2)
   variableAmount    Decimal              @default(0) @db.Decimal(12, 2)
@@ -382,6 +383,44 @@ model EmployeePayrollLine {
   totalPayable      Decimal              @db.Decimal(12, 2)
 
   @@unique([batchId, employeeId])
+}
+
+model UnifiedPayrollBatch {
+  id          String               @id @default(uuid())
+  month       String               @unique
+  status      PayrollBatchStatus   @default(DRAFT)
+  submittedAt DateTime?
+  approvedAt  DateTime?
+  approvedBy  String?
+  reviewNote  String?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  lines       UnifiedPayrollLine[]
+
+  @@index([status, updatedAt])
+}
+
+model UnifiedPayrollLine {
+  id                   String              @id @default(uuid())
+  batchId              String
+  batch                UnifiedPayrollBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  personKey            String
+  employeeId           String?
+  employee             Employee?           @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  mentorId             String?
+  mentor               Mentor?             @relation(fields: [mentorId], references: [id], onDelete: SetNull)
+  employeeSalary       Decimal             @default(0) @db.Decimal(12, 2)
+  mentorTeachingPayout Decimal             @default(0) @db.Decimal(12, 2)
+  bonusAmount          Decimal             @default(0) @db.Decimal(12, 2)
+  penaltyAmount        Decimal             @default(0) @db.Decimal(12, 2)
+  tdsAmount            Decimal             @default(0) @db.Decimal(12, 2)
+  grossPayable         Decimal             @default(0) @db.Decimal(12, 2)
+  netPayable           Decimal             @default(0) @db.Decimal(12, 2)
+  calculationDetails   Json
+
+  @@unique([batchId, personKey])
+  @@index([employeeId])
+  @@index([mentorId])
 }
 
 model LeaveRequest {
@@ -506,6 +545,7 @@ model Mentor {
   penalties                Penalty[]
   adjustments              Adjustment[]
   lineItems                PayrollLineItem[]
+  unifiedPayrollLines      UnifiedPayrollLine[]
   sheetPayrollLineItems    SheetPayrollLineItem[]
   payslips                 Payslip[]
   reviews                  MentorReview[]

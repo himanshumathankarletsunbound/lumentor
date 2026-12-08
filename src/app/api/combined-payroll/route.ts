@@ -146,11 +146,22 @@ function serialize(batch: any) {
     submittedAt: batch.submittedAt,
     approvedAt: batch.approvedAt,
     reviewNote: batch.reviewNote,
-    lines: batch.lines.map((line: any) => ({
-      ...line,
-      ...(line.calculationDetails || {}),
-      reviewStatus: line.calculationDetails?.reviewStatus || (batch.status === "APPROVED" ? "APPROVED" : "PENDING"),
-      reviewNote: line.calculationDetails?.reviewNote || null,
+    lines: batch.lines.map((line: any) => {
+      const details = line.calculationDetails && typeof line.calculationDetails === "object" && !Array.isArray(line.calculationDetails) ? line.calculationDetails : {};
+      const employee = line.employee;
+      const mentor = line.mentor;
+      const safeLine = { ...line };
+      delete safeLine.employee;
+      delete safeLine.mentor;
+      delete safeLine.batch;
+      return {
+      ...safeLine,
+      ...details,
+      personName: details.personName || (employee ? `${employee.firstName} ${employee.lastName}`.trim() : mentor ? `${mentor.firstName} ${mentor.lastName}`.trim() : line.personKey),
+      employeeCode: details.employeeCode ?? employee?.employeeCode ?? null,
+      mentorCode: details.mentorCode ?? line.mentorId ?? null,
+      reviewStatus: details.reviewStatus || (batch.status === "APPROVED" ? "APPROVED" : "PENDING"),
+      reviewNote: details.reviewNote || null,
       employeeSalary: money(line.employeeSalary),
       mentorTeachingPayout: money(line.mentorTeachingPayout),
       bonusAmount: money(line.bonusAmount),
@@ -158,7 +169,8 @@ function serialize(batch: any) {
       tdsAmount: money(line.tdsAmount),
       grossPayable: money(line.grossPayable),
       netPayable: money(line.netPayable),
-    })),
+      };
+    }),
   };
 }
 
@@ -166,7 +178,7 @@ export async function GET(req: NextRequest) {
   await ensureServerPersistence();
   const denied = await authorizationErrorAsync(req, "payroll_processing", "view");
   if (denied) return denied;
-  const batches = await prisma.unifiedPayrollBatch.findMany({ orderBy: { updatedAt: "desc" }, include: { lines: true } });
+  const batches = await prisma.unifiedPayrollBatch.findMany({ orderBy: { updatedAt: "desc" }, include: { lines: { include: { employee: true, mentor: true } } } });
   return NextResponse.json({ success: true, batches: batches.map(serialize) });
 }
 
@@ -194,7 +206,7 @@ export async function POST(req: NextRequest) {
     tdsAmount: line.tdsAmount,
     grossPayable: line.grossPayable,
     netPayable: line.netPayable,
-    calculationDetails: line.calculationDetails,
+    calculationDetails: { ...(line.calculationDetails || {}), personName: line.personName, employeeCode: line.employeeCode, mentorCode: line.mentorCode },
   }));
   const saved = await prisma.$transaction(async (transaction) => {
     const batch = await transaction.unifiedPayrollBatch.upsert({
@@ -229,7 +241,7 @@ export async function PATCH(req: NextRequest) {
     if (!line) return NextResponse.json({ error: "Payroll line not found." }, { status: 404 });
     const details = (line.calculationDetails && typeof line.calculationDetails === "object" && !Array.isArray(line.calculationDetails)) ? line.calculationDetails as Record<string, unknown> : {};
     const updatedLine = await prisma.unifiedPayrollLine.update({ where: { id: line.id }, data: { calculationDetails: { ...details, reviewStatus: action === "APPROVE_LINE" ? "APPROVED" : "CHANGES_REQUESTED", reviewNote: note || (action === "SEND_BACK_LINE" ? "Changes requested" : null) } } });
-    const updated = await prisma.unifiedPayrollBatch.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    const updated = await prisma.unifiedPayrollBatch.findUniqueOrThrow({ where: { id }, include: { lines: { include: { employee: true, mentor: true } } } });
     return NextResponse.json({ success: true, ...serialize(updated), updatedLineId: updatedLine.id });
   }
   const allDetails = (line: any, reviewStatus: string) => {
@@ -239,7 +251,7 @@ export async function PATCH(req: NextRequest) {
   const isApproveAll = action === "APPROVE" || action === "APPROVE_ALL";
   const updated = await prisma.$transaction(async (transaction) => {
     await Promise.all(batch.lines.map((line) => transaction.unifiedPayrollLine.update({ where: { id: line.id }, data: { calculationDetails: allDetails(line, isApproveAll ? "APPROVED" : "CHANGES_REQUESTED") } })));
-    return transaction.unifiedPayrollBatch.update({ where: { id }, data: isApproveAll ? { status: "APPROVED", approvedAt: new Date(), approvedBy: actor?.id || null, reviewNote: note || null } : { status: "DRAFT", submittedAt: null, reviewNote: note || "Changes requested" }, include: { lines: true } });
+    return transaction.unifiedPayrollBatch.update({ where: { id }, data: isApproveAll ? { status: "APPROVED", approvedAt: new Date(), approvedBy: actor?.id || null, reviewNote: note || null } : { status: "DRAFT", submittedAt: null, reviewNote: note || "Changes requested" }, include: { lines: { include: { employee: true, mentor: true } } } });
   });
   return NextResponse.json({ success: true, ...serialize(updated) });
 }

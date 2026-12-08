@@ -149,6 +149,8 @@ function serialize(batch: any) {
     lines: batch.lines.map((line: any) => ({
       ...line,
       ...(line.calculationDetails || {}),
+      reviewStatus: line.calculationDetails?.reviewStatus || (batch.status === "APPROVED" ? "APPROVED" : "PENDING"),
+      reviewNote: line.calculationDetails?.reviewNote || null,
       employeeSalary: money(line.employeeSalary),
       mentorTeachingPayout: money(line.mentorTeachingPayout),
       bonusAmount: money(line.bonusAmount),
@@ -215,10 +217,30 @@ export async function PATCH(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const id = String(body.id || "").trim();
   const action = String(body.action || "").toUpperCase();
-  if (!id || !["APPROVE", "SEND_BACK"].includes(action)) return NextResponse.json({ error: "A payroll ID and review action are required." }, { status: 400 });
+  const lineId = String(body.lineId || "").trim();
+  if (!id || !["APPROVE", "SEND_BACK", "APPROVE_LINE", "SEND_BACK_LINE", "APPROVE_ALL", "SEND_BACK_ALL"].includes(action)) return NextResponse.json({ error: "A payroll ID and review action are required." }, { status: 400 });
   const batch = await prisma.unifiedPayrollBatch.findUnique({ where: { id }, include: { lines: true } });
   if (!batch || batch.status !== "SUBMITTED") return NextResponse.json({ error: "Only submitted combined payroll can be reviewed." }, { status: 409 });
-  const updated = await prisma.unifiedPayrollBatch.update({ where: { id }, data: action === "APPROVE" ? { status: "APPROVED", approvedAt: new Date(), approvedBy: actor?.id || null, reviewNote: String(body.note || "").trim() || null } : { status: "DRAFT", submittedAt: null, reviewNote: String(body.note || "").trim() || "Changes requested" } , include: { lines: true } });
+  const note = String(body.note || "").trim();
+  const lineAction = action === "APPROVE_LINE" || action === "SEND_BACK_LINE";
+  if (lineAction && !lineId) return NextResponse.json({ error: "A payroll line is required for this review action." }, { status: 400 });
+  if (lineAction) {
+    const line = batch.lines.find((item) => item.id === lineId);
+    if (!line) return NextResponse.json({ error: "Payroll line not found." }, { status: 404 });
+    const details = (line.calculationDetails && typeof line.calculationDetails === "object" && !Array.isArray(line.calculationDetails)) ? line.calculationDetails as Record<string, unknown> : {};
+    const updatedLine = await prisma.unifiedPayrollLine.update({ where: { id: line.id }, data: { calculationDetails: { ...details, reviewStatus: action === "APPROVE_LINE" ? "APPROVED" : "CHANGES_REQUESTED", reviewNote: note || (action === "SEND_BACK_LINE" ? "Changes requested" : null) } } });
+    const updated = await prisma.unifiedPayrollBatch.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    return NextResponse.json({ success: true, ...serialize(updated), updatedLineId: updatedLine.id });
+  }
+  const allDetails = (line: any, reviewStatus: string) => {
+    const details = (line.calculationDetails && typeof line.calculationDetails === "object" && !Array.isArray(line.calculationDetails)) ? line.calculationDetails as Record<string, unknown> : {};
+    return { ...details, reviewStatus, reviewNote: note || (reviewStatus === "CHANGES_REQUESTED" ? "Changes requested" : null) };
+  };
+  const isApproveAll = action === "APPROVE" || action === "APPROVE_ALL";
+  const updated = await prisma.$transaction(async (transaction) => {
+    await Promise.all(batch.lines.map((line) => transaction.unifiedPayrollLine.update({ where: { id: line.id }, data: { calculationDetails: allDetails(line, isApproveAll ? "APPROVED" : "CHANGES_REQUESTED") } })));
+    return transaction.unifiedPayrollBatch.update({ where: { id }, data: isApproveAll ? { status: "APPROVED", approvedAt: new Date(), approvedBy: actor?.id || null, reviewNote: note || null } : { status: "DRAFT", submittedAt: null, reviewNote: note || "Changes requested" }, include: { lines: true } });
+  });
   return NextResponse.json({ success: true, ...serialize(updated) });
 }
 

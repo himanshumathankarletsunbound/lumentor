@@ -24,7 +24,25 @@ function displayId(id: string, month: string) {
   return `COMB-${month.replace("-", "")}-${id.slice(0, 6).toUpperCase()}`;
 }
 
-async function calculate(month: string) {
+type EmployeeOverride = {
+  variablePercent?: number;
+  variableAmount?: number;
+  bonusAmount?: number;
+};
+
+type MentorOverrides = {
+  excludedClassIds?: string[];
+  classPayrollPlanOverrides?: Record<string, string>;
+  sessionPayrollOverrides?: Record<string, { payrollPlanId?: string; unitRate?: number; payoutFactor?: number }>;
+};
+
+async function calculate(
+  month: string,
+  options?: {
+    employeeOverrides?: Record<string, EmployeeOverride>;
+    mentorOverrides?: MentorOverrides;
+  },
+) {
   const { start, end } = monthDates(month);
   const [employees, employeeBatch, mentorBatch] = await Promise.all([
     prisma.employee.findMany({
@@ -43,6 +61,9 @@ async function calculate(month: string) {
       periodId: month,
       startDate: start.toISOString(),
       endDate: end.toISOString(),
+      excludedClassIds: options?.mentorOverrides?.excludedClassIds,
+      classPayrollPlanOverrides: options?.mentorOverrides?.classPayrollPlanOverrides,
+      sessionPayrollOverrides: options?.mentorOverrides?.sessionPayrollOverrides,
     }, { persist: false }),
   ]);
 
@@ -73,12 +94,24 @@ async function calculate(month: string) {
     const fullDays = Math.min(totalWorkingDays, Math.max(0, attendance?.daysWorked || 0));
     const halfDays = Math.max(0, Math.min(totalWorkingDays - fullDays, attendance?.halfDays || 0));
     const effectiveDays = fullDays + halfDays * 0.5;
+    const leaveDays = Math.max(0, totalWorkingDays - effectiveDays);
     const priorLine = employeeLineById.get(employee.id);
-    const variablePercent = Number(priorLine?.variablePercent || 0);
-    const bonus = Number(priorLine?.bonusAmount || 0);
+    const override = options?.employeeOverrides?.[employee.id];
+    const variablePercent =
+      override?.variablePercent !== undefined
+        ? Math.min(999.99, Math.max(0, Number(override.variablePercent)))
+        : Number(priorLine?.variablePercent || 0);
+    const variableAmount =
+      override?.variableAmount !== undefined
+        ? Math.max(0, Number(override.variableAmount))
+        : Number(employee.variablePay);
+    const bonus =
+      override?.bonusAmount !== undefined
+        ? Math.max(0, Number(override.bonusAmount))
+        : Number(priorLine?.bonusAmount || 0);
     const salary = calculateEmployeePayrollLine({
       fixedSalary: Number(employee.fixedPay),
-      variableAmount: Number(employee.variablePay),
+      variableAmount,
       variablePercent,
       additionalDeduction: 0,
       bonusAmount: bonus,
@@ -108,7 +141,25 @@ async function calculate(month: string) {
       tdsAmount: money(tdsAmount),
       grossPayable: money(grossPayable),
       netPayable: money(grossPayable - tdsAmount),
-      calculationDetails: { employeeSalary, variablePercent, variableAmount: Number(employee.variablePay), daysWorked: effectiveDays, totalWorkingDays, halfDays, employeeBonus: bonus, mentorBonus, mentorClasses: mentor?.classes || 0, linkedMentor: Boolean(mentorId), tdsEnabled: employee.tdsEnabled, tdsPercent: Number(employee.tdsPercent || 0) },
+      calculationDetails: {
+        fixedSalary: Number(employee.fixedPay),
+        proratedFixedSalary: salary.proratedFixedSalary,
+        variablePay: salary.variablePay,
+        employeeSalary,
+        variablePercent,
+        variableAmount,
+        baseVariableAmount: Number(employee.variablePay),
+        daysWorked: effectiveDays,
+        totalWorkingDays,
+        halfDays,
+        leaveDays,
+        employeeBonus: bonus,
+        mentorBonus,
+        mentorClasses: mentor?.classes || 0,
+        linkedMentor: Boolean(mentorId),
+        tdsEnabled: employee.tdsEnabled,
+        tdsPercent: Number(employee.tdsPercent || 0),
+      },
     });
   }
 
@@ -193,7 +244,10 @@ export async function POST(req: NextRequest) {
   if (!validMonth(month) || !["CALCULATE", "SAVE", "SUBMIT"].includes(action)) return NextResponse.json({ error: "Choose a valid month and payroll action." }, { status: 400 });
   const existing = await prisma.unifiedPayrollBatch.findUnique({ where: { month }, select: { id: true, status: true } });
   if (existing && ["APPROVED", "LOCKED", "PAID"].includes(existing.status)) return NextResponse.json({ error: "This combined payroll is already approved or paid." }, { status: 409 });
-  const calculated = await calculate(month);
+  const calculated = await calculate(month, {
+    employeeOverrides: body.employeeOverrides && typeof body.employeeOverrides === "object" ? body.employeeOverrides : undefined,
+    mentorOverrides: body.mentorOverrides && typeof body.mentorOverrides === "object" ? body.mentorOverrides : undefined,
+  });
   if (action === "CALCULATE") return NextResponse.json({ success: true, isPreview: true, ...calculated });
   const persistLines = calculated.lines.map((line: any) => ({
     personKey: line.personKey,

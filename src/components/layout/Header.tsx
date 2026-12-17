@@ -5,6 +5,7 @@ import { Menu, Building2, Bell, ChevronDown, LifeBuoy, LogOut, UserCircle } from
 import { useAuth } from '../../lib/auth/AuthContext';
 import Link from 'next/link';
 import type { Branch } from '../../lib/types/models';
+import { ThemeToggle } from './ThemeToggle';
 
 export function Header({ onMenuClick }: { onMenuClick: () => void }) {
   const { selectedBranch, setSelectedBranch, isMentor, currentUser, logout } = useAuth();
@@ -68,6 +69,9 @@ export function Header({ onMenuClick }: { onMenuClick: () => void }) {
 
       {/* Header Actions */}
       <div className="flex items-center gap-2.5 sm:gap-3">
+        {/* Theme Selector (Light / Dark / System) */}
+        <ThemeToggle />
+
         {/* Notification Bell */}
         <button
           className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 relative transition-colors"

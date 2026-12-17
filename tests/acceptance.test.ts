@@ -647,6 +647,58 @@ async function runAcceptanceTests() {
     assert(reversed.reversedByName === 'Alexandria Vance');
   });
 
+  test('Scenario 14B: Waived penalties stay visible with WAIVED status and are excluded from payroll calculation', () => {
+    const plan = db.getPayrollPlanById('plan-per-class-std')!;
+    const mentor = db.createMentor({
+      firstName: 'Waive',
+      lastName: 'Tester',
+      email: `waive-${Date.now()}@lumentor.test`,
+      phone: '',
+      branchId: 'branch-nyc',
+      subjectIds: ['sub-math'],
+      payrollPlanId: plan.id,
+      status: 'ACTIVE',
+      provenance: 'LOCALLY_CREATED',
+      teachingHoursThisMonth: 0,
+      completedClassesCount: 0,
+      attendanceRate: 100,
+    });
+    const pen = db.createPenalty({
+      mentorId: mentor.id,
+      mentorName: `${mentor.firstName} ${mentor.lastName}`,
+      branchId: 'branch-nyc',
+      category: 'LATE_CANCELLATION',
+      reason: 'Emergency medical excuse',
+      amount: 75.0,
+      createdBy: 'user-ops-1',
+      createdByName: 'Jordan Miller',
+    });
+    db.approvePenalty(pen.id, 'user-admin-1', 'Alexandria Vance');
+
+    const waived = db.waivePenalty(
+      pen.id,
+      'user-admin-1',
+      'Alexandria Vance',
+      'Admin approved medical waiver'
+    );
+
+    assert(waived.status === 'WAIVED');
+    assert(waived.waiveReason === 'Admin approved medical waiver');
+    const visibleInStore = db.getPenalties(mentor.id).find((item) => item.id === pen.id);
+    assert(visibleInStore?.status === 'WAIVED');
+
+    const lineItem = payrollEngine.calculateMentorPayroll(
+      mentor,
+      plan,
+      [],
+      '2026-12-01T00:00:00.000Z',
+      '2026-12-31T23:59:59.999Z',
+      'batch-waive-test'
+    );
+    assert(lineItem.penaltyDeductions === 0, 'Waived penalty must not be deducted in payroll');
+    assert(lineItem.appliedPenaltyIds.length === 0, 'Waived penalty must not be attached to payroll line item');
+  });
+
   // --- 15. MENTOR DATA ISOLATION ---
   test('Scenario 15: A mentor can view only their own payroll, penalties, and payslips', () => {
     const slip1 = db.savePayslip({

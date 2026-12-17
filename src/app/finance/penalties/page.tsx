@@ -21,7 +21,7 @@ export default function PenaltiesPage() {
   );
 
   // Card 1: Penalties Approval Queue State
-  const [statusFilter, setStatusFilter] = useState<'SUBMITTED' | 'ALL' | 'APPROVED' | 'APPLIED' | 'REVERSED'>('SUBMITTED');
+  const [statusFilter, setStatusFilter] = useState<'SUBMITTED' | 'ALL' | 'APPROVED' | 'APPLIED' | 'WAIVED' | 'REVERSED'>('SUBMITTED');
   const [penaltySearch, setPenaltySearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedPenalty, setSelectedPenalty] = useState<Penalty | null>(null);
@@ -352,6 +352,17 @@ export default function PenaltiesPage() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setStatusFilter('WAIVED')}
+                  className={`px-3 py-1 rounded-lg font-medium transition-all ${
+                    statusFilter === 'WAIVED'
+                      ? 'bg-sky-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Waived
+                </button>
+                <button
+                  type="button"
                   onClick={() => setStatusFilter('REVERSED')}
                   className={`px-3 py-1 rounded-lg font-medium transition-all ${
                     statusFilter === 'REVERSED'
@@ -440,6 +451,8 @@ export default function PenaltiesPage() {
                               ? 'success'
                               : pen.status === 'SUBMITTED'
                               ? 'warning'
+                              : pen.status === 'WAIVED'
+                              ? 'info'
                               : pen.status === 'REVERSED'
                               ? 'purple'
                               : 'neutral'

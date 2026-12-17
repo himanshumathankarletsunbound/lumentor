@@ -82,6 +82,7 @@ enum PenaltyStatus {
   REJECTED
   APPLIED
   REVERSED
+  WAIVED
 }
 
 enum PayrollBatchStatus {
@@ -779,6 +780,9 @@ model Penalty {
   reversedBy            String?
   reversedAt            DateTime?
   reversalReason        String?
+  waivedBy              String?
+  waivedAt              DateTime?
+  waiveReason           String?
   disputeStatus         String?         @default("NONE")
   disputeNote           String?
   createdAt             DateTime        @default(now())

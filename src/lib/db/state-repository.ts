@@ -1195,6 +1195,10 @@ function mapPenalty(
     reversedBy: item.reversedBy || undefined,
     reversedAt: item.reversedAt?.toISOString(),
     reversalReason: item.reversalReason || undefined,
+    waivedBy: item.waivedBy || undefined,
+    waivedByName: item.waivedBy || undefined,
+    waivedAt: item.waivedAt?.toISOString(),
+    waiveReason: item.waiveReason || undefined,
     disputeStatus: (item.disputeStatus || "NONE") as Penalty["disputeStatus"],
     disputeNote: item.disputeNote || undefined,
   };

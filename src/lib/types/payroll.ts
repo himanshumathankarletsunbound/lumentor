@@ -66,7 +66,8 @@ export type PenaltyStatus =
   | 'APPROVED'
   | 'REJECTED'
   | 'APPLIED'
-  | 'REVERSED';
+  | 'REVERSED'
+  | 'WAIVED';
 
 export interface Penalty {
   id: string;
@@ -94,6 +95,10 @@ export interface Penalty {
   reversedByName?: string;
   reversedAt?: string;
   reversalReason?: string;
+  waivedBy?: string;
+  waivedByName?: string;
+  waivedAt?: string;
+  waiveReason?: string;
   disputeStatus?: 'NONE' | 'DISPUTED' | 'RESOLVED';
   disputeNote?: string;
 }

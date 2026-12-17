@@ -905,6 +905,31 @@ class DataStore {
     return pen;
   }
 
+  public waivePenalty(
+    penaltyId: string,
+    waivedById: string,
+    waivedByName: string,
+    waiveReason: string
+  ): Penalty {
+    const pen = this.getPenaltyById(penaltyId);
+    if (!pen) throw new Error(`Penalty ${penaltyId} not found`);
+
+    if (pen.status === 'APPLIED' || pen.appliedPayrollBatchId) {
+      throw new Error('This penalty is already applied to a finalized payroll batch and cannot be waived.');
+    }
+    if (pen.status === 'WAIVED') {
+      throw new Error('Penalty is already waived.');
+    }
+
+    pen.status = 'WAIVED';
+    pen.waivedBy = waivedById;
+    pen.waivedByName = waivedByName;
+    pen.waivedAt = new Date().toISOString();
+    pen.waiveReason = waiveReason;
+    this.saveToDisk();
+    return pen;
+  }
+
   public disputePenalty(penaltyId: string, note: string): Penalty {
     const pen = this.getPenaltyById(penaltyId);
     if (!pen) throw new Error(`Penalty ${penaltyId} not found`);

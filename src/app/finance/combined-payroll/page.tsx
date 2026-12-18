@@ -15,6 +15,7 @@ import {
   CombinedMentorReviewModal,
   MentorOverrideState,
 } from "../../../components/payroll/CombinedMentorReviewModal";
+import { exportMentorPayrollWorkbook } from "../../../lib/payroll/export-mentor-workbook";
 
 type CombinedLine = {
   id?: string;
@@ -89,6 +90,7 @@ export default function CombinedPayrollPage() {
   const [batches, setBatches] = useState<CombinedBatch[]>([]);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingMentorKey, setExportingMentorKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Per-person review state
@@ -413,6 +415,75 @@ export default function CombinedPayrollPage() {
     }
   };
 
+  const exportSingleMentorRow = async (line: CombinedLine) => {
+    if (!preview || !line.mentorId) return;
+    setExportingMentorKey(line.personKey);
+    setNotice(null);
+    try {
+      const targetMonth = preview.month || month;
+      const [year, num] = targetMonth.split("-").map(Number);
+      const start = new Date(Date.UTC(year, num - 1, 1)).toISOString();
+      const end = new Date(Date.UTC(year, num, 0, 23, 59, 59, 999)).toISOString();
+
+      const [clsRes, planRes, initRes, penRes] = await Promise.all([
+        fetch(
+          `/api/classes?mentorId=${encodeURIComponent(line.mentorId)}&startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}`,
+        ).then((r) => r.json()),
+        fetch("/api/payroll/plans").then((r) => r.json()),
+        fetch(
+          `/api/payroll/initiatives?startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}&mentorId=${encodeURIComponent(line.mentorId)}`,
+        ).then((r) => r.json()),
+        fetch(
+          `/api/penalties?mentorId=${encodeURIComponent(line.mentorId)}&month=${encodeURIComponent(targetMonth)}`,
+        ).then((r) => r.json()),
+      ]);
+
+      await exportMentorPayrollWorkbook({
+        fileName: `payout-${targetMonth}-${line.mentorCode || line.mentorId}.xlsx`,
+        mentorName: line.personName,
+        mentorId: line.mentorCode || line.mentorId,
+        batchLabel: preview.payrollId || `Combined (${targetMonth})`,
+        batchStatus: preview.status || "PREVIEW",
+        month: targetMonth,
+        startDate: start,
+        endDate: end,
+        classes: Array.isArray(clsRes?.classes) ? clsRes.classes : [],
+        plans: Array.isArray(planRes?.plans) ? planRes.plans : Array.isArray(planRes) ? planRes : [],
+        incentives: Array.isArray(initRes?.entries) ? initRes.entries : [],
+        penalties: Array.isArray(penRes) ? penRes : [],
+        excludedClassIds: mentorOverrides.excludedClassIds,
+        classPayrollPlanOverrides: mentorOverrides.classPayrollPlanOverrides,
+        sessionPayrollOverrides: mentorOverrides.sessionPayrollOverrides,
+        classPayoutOverride: line.mentorTeachingPayout,
+        totalNetOverride: line.netPayable,
+        extraSummaryRows: line.linkedMentor
+          ? [
+              {
+                Item: "Linked Employee Salary",
+                Amount: Number(line.employeeSalary || 0),
+                Notes: line.employeeCode || "Linked Employee",
+              },
+              {
+                Item: "Linked Employee Bonus",
+                Amount: Number(line.employeeBonus || 0),
+                Notes: "",
+              },
+              {
+                Item: "TDS Deducted",
+                Amount: -Number(line.tdsAmount || 0),
+                Notes: "",
+              },
+            ]
+          : [],
+      });
+      setNotice(`Exported payout workbook for ${line.personName}.`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Unable to export mentor payout.");
+    } finally {
+      setExportingMentorKey(null);
+    }
+  };
+
   const reviewTable = preview && (
     <Card>
       <CardHeader
@@ -499,6 +570,18 @@ export default function CombinedPayrollPage() {
                       >
                         Review
                       </Button>
+
+                      {line.mentorId && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          isLoading={exportingMentorKey === line.personKey}
+                          leftIcon={<Download className="h-3.5 w-3.5" />}
+                          onClick={() => void exportSingleMentorRow(line)}
+                        >
+                          Export payout
+                        </Button>
+                      )}
 
                       {activeView === "approve" && (
                         <>

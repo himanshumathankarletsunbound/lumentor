@@ -99,6 +99,7 @@ export function CombinedMentorReviewModal({
   const [addingPenalty, setAddingPenalty] = useState(false);
   const [penReason, setPenReason] = useState("");
   const [penAmount, setPenAmount] = useState("");
+  const [initialMentorSnapshot, setInitialMentorSnapshot] = useState<MentorOverrideState | null>(null);
 
   const loadMentorDetails = async () => {
     if (!line?.mentorId || !month) return;
@@ -131,6 +132,7 @@ export function CombinedMentorReviewModal({
 
   useEffect(() => {
     if (!isOpen || !line?.mentorId || !month) return;
+    setInitialMentorSnapshot(mentorOverrides);
     setVarPercent(String(employeeOverride?.variablePercent ?? line.variablePercent ?? 0));
     setVarAmount(String(employeeOverride?.variableAmount ?? line.variableAmount ?? line.baseVariableAmount ?? 0));
     setEmpBonus(String(employeeOverride?.bonusAmount ?? line.employeeBonus ?? 0));
@@ -211,6 +213,25 @@ export function CombinedMentorReviewModal({
     }
   };
 
+  const handleRemoveInitiative = async (entryId: string) => {
+    if (!line?.mentorId) return;
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/payroll/initiatives?id=${encodeURIComponent(entryId)}&mentorId=${encodeURIComponent(line.mentorId)}`,
+        { method: "DELETE" },
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Unable to remove incentive.");
+      await loadMentorDetails();
+      await triggerRecalculate();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Unable to remove incentive.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleReversePenalty = async (penaltyId: string) => {
     const reason = window.prompt("Reason for reversing penalty:") || "";
     if (!reason.trim()) return;
@@ -267,16 +288,6 @@ export function CombinedMentorReviewModal({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {!readOnly && (
-              <Button
-                variant="outline"
-                size="sm"
-                isLoading={loading}
-                onClick={() => void triggerRecalculate()}
-              >
-                Recalculate
-              </Button>
-            )}
             <Button
               variant="ghost"
               size="sm"
@@ -656,10 +667,21 @@ export function CombinedMentorReviewModal({
                   {initiatives.length ? (
                     initiatives.map((entry) => (
                       <div key={entry.id} className="flex items-center justify-between gap-2">
-                        <span>{entry.name}</span>
-                        <strong className="text-emerald-700">
-                          +{formatCurrency(entry.totalAmount, "INR")}
-                        </strong>
+                        <span className="truncate">{entry.name}</span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          <strong className="text-emerald-700">
+                            +{formatCurrency(entry.totalAmount, "INR")}
+                          </strong>
+                          {!readOnly && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void handleRemoveInitiative(entry.id)}
+                            >
+                              Remove
+                            </Button>
+                          )}
+                        </span>
                       </div>
                     ))
                   ) : (
@@ -733,7 +755,51 @@ export function CombinedMentorReviewModal({
                   )}
                 </CardContent>
               </Card>
+              {/* Penalties */}
             </div>
+          </div>
+        </div>
+
+        {/* Sticky Bottom Bar matching Employee Review */}
+        <div className="flex flex-none items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-4">
+          <p className="text-sm font-semibold text-slate-900">
+            Total payout: {formatCurrency(line.netPayable, "INR")}
+          </p>
+          <div className="flex items-center gap-2">
+            {!readOnly ? (
+              <>
+                <Button
+                  variant="outline"
+                  isLoading={loading}
+                  onClick={() => void triggerRecalculate()}
+                >
+                  Recalculate
+                </Button>
+                <Button
+                  variant="danger"
+                  disabled={loading}
+                  onClick={() => {
+                    if (initialMentorSnapshot) {
+                      onUpdateMentorOverrides(initialMentorSnapshot);
+                    }
+                    onClose();
+                  }}
+                >
+                  Discard
+                </Button>
+                <Button
+                  variant="primary"
+                  isLoading={loading}
+                  onClick={() => void triggerRecalculate().then(() => onClose())}
+                >
+                  Save
+                </Button>
+              </>
+            ) : (
+              <Button variant="outline" onClick={onClose}>
+                Close
+              </Button>
+            )}
           </div>
         </div>
       </div>

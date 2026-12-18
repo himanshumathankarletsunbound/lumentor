@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Calculator, Eye, Save, Send, Trash2, CheckCircle2 } from "lucide-react";
+import { Calculator, Download, Eye, Save, Send, Trash2, CheckCircle2 } from "lucide-react";
 import { AppShell } from "../../../components/layout/AppShell";
 import { Badge } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
@@ -88,6 +88,7 @@ export default function CombinedPayrollPage() {
   const [preview, setPreview] = useState<CombinedBatch | null>(null);
   const [batches, setBatches] = useState<CombinedBatch[]>([]);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Per-person review state
@@ -291,11 +292,143 @@ export default function CombinedPayrollPage() {
     await run("CALCULATE", targetMonth, nextEmp, nextMentor);
   };
 
+  const exportCombinedPayroll = async () => {
+    if (!preview) return;
+    setExporting(true);
+    setNotice(null);
+    try {
+      const targetMonth = preview.month || month;
+      const [year, num] = targetMonth.split("-").map(Number);
+      const start = new Date(Date.UTC(year, num - 1, 1)).toISOString();
+      const end = new Date(Date.UTC(year, num, 0, 23, 59, 59, 999)).toISOString();
+
+      const [XLSX, initRes, penRes] = await Promise.all([
+        import("xlsx"),
+        fetch(
+          `/api/payroll/initiatives?startDate=${encodeURIComponent(start)}&endDate=${encodeURIComponent(end)}`,
+        )
+          .then((r) => r.json())
+          .catch(() => ({ entries: [] })),
+        fetch(`/api/penalties?month=${encodeURIComponent(targetMonth)}`)
+          .then((r) => r.json())
+          .catch(() => []),
+      ]);
+
+      const summaryRows = preview.lines.map((line) => ({
+        Person: line.personName,
+        Type: line.linkedMentor
+          ? "Linked Mentor + Employee"
+          : line.mentorId
+            ? "Mentor"
+            : "Employee",
+        "Employee ID": line.employeeCode || "—",
+        "Mentor ID": line.mentorCode || "—",
+        "Days Worked": line.daysWorked ?? "—",
+        "Total Working Days": line.totalWorkingDays ?? "—",
+        "Eligible Classes": line.mentorClasses ?? 0,
+        "Employee Salary": Number(line.employeeSalary || 0),
+        "Teaching Payout": Number(line.mentorTeachingPayout || 0),
+        "Employee Bonus": Number(line.employeeBonus || 0),
+        "Incentives & Fixed Payouts": Number(line.mentorBonus || 0),
+        "Total Bonus": Number(line.bonusAmount || 0),
+        Penalties: -Number(line.penaltyAmount || 0),
+        TDS: Number(line.tdsAmount || 0),
+        "Gross Payable": Number(line.grossPayable || 0),
+        "Net Payable": Number(line.netPayable || 0),
+        "Review Status": line.reviewStatus || "PENDING",
+      }));
+
+      const initiativeRows = (Array.isArray(initRes?.entries) ? initRes.entries : []).map(
+        (entry: {
+          mentorName?: string;
+          mentorId?: string;
+          name?: string;
+          count?: number;
+          amount?: number;
+          payoutFactor?: number;
+          totalAmount?: number;
+        }) => ({
+          Mentor: entry.mentorName || entry.mentorId || "—",
+          Title: entry.name || "—",
+          Count: Number(entry.count || 1),
+          "Unit Amount": Number(entry.amount || 0),
+          "Payout Factor": Number(entry.payoutFactor || 1),
+          "Total Amount": Number(entry.totalAmount || 0),
+        }),
+      );
+
+      const penaltyRows = (Array.isArray(penRes) ? penRes : []).map(
+        (pen: {
+          mentorName?: string;
+          category?: string;
+          reason?: string;
+          amount?: number;
+          status?: string;
+          createdAt?: string;
+        }) => ({
+          Mentor: pen.mentorName || "—",
+          Category: pen.category || "—",
+          Reason: pen.reason || "—",
+          Amount: pen.status === "WAIVED" ? 0 : -Number(pen.amount || 0),
+          "Original Amount": Number(pen.amount || 0),
+          Status: pen.status || "—",
+          Date: pen.createdAt ? pen.createdAt.slice(0, 10) : "—",
+        }),
+      );
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(summaryRows),
+        "Combined summary",
+      );
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(
+          initiativeRows.length
+            ? initiativeRows
+            : [{ Mentor: "No incentives or fixed payouts recorded for this month" }],
+        ),
+        "Incentives & Fixed Payouts",
+      );
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(
+          penaltyRows.length
+            ? penaltyRows
+            : [{ Mentor: "No penalties recorded for this month" }],
+        ),
+        "Penalties",
+      );
+
+      XLSX.writeFile(
+        workbook,
+        `combined-payroll-${targetMonth}-${preview.payrollId || "preview"}.xlsx`,
+      );
+      setNotice("Combined payroll workbook exported with summary, incentives & fixed payouts, and penalties.");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Unable to export combined payroll.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const reviewTable = preview && (
     <Card>
       <CardHeader
         title={`${monthName(preview.month)} payroll review`}
         subtitle="Linked mentor earnings are included once under the employee identity. Click Review on any row to inspect sessions or employee attendance & variables."
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            isLoading={exporting}
+            leftIcon={<Download className="h-3.5 w-3.5" />}
+            onClick={() => void exportCombinedPayroll()}
+          >
+            Export payroll
+          </Button>
+        }
       />
       <CardContent>
         <div className="overflow-x-auto">
